@@ -1,0 +1,465 @@
+// Package scan orchestrates the discovery phases: level selection, politeness
+// profile, checkpointing (resume after Ctrl-C), classification and output.
+package scan
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"topnet/internal/classify"
+	"topnet/internal/discover"
+	"topnet/internal/logx"
+	"topnet/internal/model"
+	"topnet/internal/netutil"
+	"topnet/internal/ratelimit"
+)
+
+// Config is the full scan configuration.
+type Config struct {
+	Iface       string
+	Targets     string
+	Profile     string
+	PPS         float64
+	Workers     int
+	Level       int
+	Only, Skip  []string
+	PassiveTime time.Duration
+	Ports       []int
+	Communities []string
+	DNSServer   string
+	DNSSweep    bool
+	TraceTo     []netip.Addr
+	OutDir      string
+	Title       string
+	Resume      bool
+	MaxHosts    int
+	Promisc     bool
+	// Socks5 ("host:port"), when set, pivots tcpping/ports/banners through
+	// that SOCKS5 proxy and force-skips every phase that cannot be tunnelled
+	// this way (arp, icmp, mdns, ssdp, nbns, snmp, trace, dnsptr - all L2/L3
+	// or UDP; a SOCKS5 proxy only relays TCP byte streams).
+	Socks5        string
+	Socks5Timeout time.Duration // per-probe timeout through the proxy (default 5s)
+	Socks5Workers int           // worker cap through the proxy (default 4)
+	// SelfIP, when set, overrides the auto-detected "YOU" address shown in
+	// the -socks5 pivot-chain breadcrumb. Auto-detection just reads the
+	// local interface holding the default route, which is wrong whenever
+	// the SOCKS5 proxy is a local port fed by a reverse tunnel (chisel
+	// --reverse, ligolo) - the box on the far end never sees that
+	// interface at all, it sees whatever address you're reachable at
+	// through the tunnel (e.g. your VPN/tun IP). Only you know that, so
+	// topnet doesn't guess: pass -self-ip to label the breadcrumb correctly.
+	SelfIP string
+	// PivotHostNearIP/PivotHostFarIP describe the dual-homed box in the
+	// middle of a reverse-tunnel pivot (the already-compromised host that
+	// dialled *out* to your chisel/ligolo server) so the pivot-chain diagram
+	// can draw it as a real hop instead of collapsing "how you got in" into
+	// just the local proxy address. You give the IPs; cmd/topnet then
+	// auto-matches FarIP against the scan's own results to name it and
+	// point the diagram at it - topnet has no way to discover these
+	// addresses on its own, it only ever talks to a local SOCKS5 port.
+	PivotHostNearIP string // its address reachable from your side (VPN/attacker network)
+	PivotHostFarIP  string // its address on the target's internal network
+}
+
+// socksIncompatible are phases that need raw L2/L3 sockets or UDP and simply
+// cannot be carried over a SOCKS5 stream proxy, no matter the profile/level.
+var socksIncompatible = []string{"arp", "icmp", "mdns", "ssdp", "nbns", "snmp", "trace", "dnsptr"}
+
+type phase struct {
+	name  string
+	level int
+	desc  string
+	fn    func(*discover.Env) error
+}
+
+// Phases lists every phase in execution order.
+func phases() []phase {
+	return []phase{
+		{"local", 1, "this host, routes, kernel ARP cache", discover.Local},
+		{"arp", 2, "ARP sweep of the local subnet (works through host firewalls)", discover.ARPSweep},
+		{"icmp", 2, "ICMP echo (TTL -> OS family)", discover.ICMPSweep},
+		{"mdns", 2, "mDNS / DNS-SD multicast query", discover.MDNS},
+		{"ssdp", 2, "UPnP / SSDP multicast query", discover.SSDP},
+		{"tcpping", 3, "TCP connect ping for routed (off-link) targets", discover.TCPPing},
+		{"dnsptr", 2, "reverse DNS names", discover.DNSPTR},
+		{"ports", 3, "TCP connect scan of live hosts", discover.PortScan},
+		{"smbname", 3, "Windows computer/domain name via SMB2+NTLM (works through -socks5, unlike nbns)", discover.SMBName},
+		{"nbns", 3, "NetBIOS name table of Windows-like hosts", discover.NBNS},
+		{"banners", 3, "SSH/HTTP/TLS banners and certificate names", discover.Banners},
+		{"snmp", 4, "SNMP v2c: sysDescr, ARP, bridge FDB, LLDP tables", discover.SNMP},
+		{"trace", 4, "traceroute to remote subnets (routers in between)", discover.Trace},
+	}
+}
+
+// PhaseNames returns "name (level): description" lines for -h output.
+func PhaseNames() []string {
+	var out []string
+	for _, p := range phases() {
+		out = append(out, fmt.Sprintf("%-8s level %d  %s", p.name, p.level, p.desc))
+	}
+	return out
+}
+
+type state struct {
+	Snapshot *model.Snapshot `json:"snapshot"`
+	Done     []string        `json:"done"`
+	Progress map[string]int  `json:"progress"`
+	Updated  time.Time       `json:"updated"`
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func saveState(path string, inv *model.Inventory, done []string, prog *discover.Progress) {
+	st := state{Snapshot: inv.Snapshot(), Done: done, Progress: prog.Copy(), Updated: time.Now()}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, b, 0o644) == nil {
+		os.Rename(tmp, path)
+	}
+}
+
+// Run performs the scan and returns the final snapshot.
+func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
+	prof, ok := ratelimit.Profiles[cfg.Profile]
+	if !ok {
+		return nil, fmt.Errorf("unknown profile %q (paranoid|gentle|normal|fast)", cfg.Profile)
+	}
+	if cfg.PPS > 0 {
+		prof.PPS = cfg.PPS
+	}
+	if cfg.Workers > 0 {
+		prof.Workers = cfg.Workers
+	}
+	ifi, err := netutil.PickInterface(cfg.Iface)
+	if err != nil {
+		return nil, err
+	}
+	nets, self := netutil.LocalNets(ifi)
+	if !self.IsValid() {
+		return nil, fmt.Errorf("interface %s has no IPv4 address", ifi.Name)
+	}
+	if os.Geteuid() != 0 {
+		logx.Warnf("not running as root: passive capture, ARP sweep and traceroute are limited " +
+			"(use sudo, or: sudo setcap cap_net_raw,cap_net_admin+ep ./topnet)")
+	}
+
+	// ---- targets ----
+	var targets []netip.Addr
+	var netStrs []string
+	if cfg.Targets == "" {
+		for _, p := range nets {
+			if p.Bits() < 22 {
+				logx.Warnf("%s is large; limiting default targets to the /24 around %s (use -targets to override)", p, self)
+				p = netip.PrefixFrom(self, 24)
+			}
+			targets = append(targets, netutil.PrefixHosts(p.Masked())...)
+			netStrs = append(netStrs, p.Masked().String())
+		}
+	} else {
+		targets, err = netutil.ParseTargets(cfg.Targets)
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for _, t := range targets {
+			s := netip.PrefixFrom(t, 24).Masked().String()
+			if netutil.InAny(nets, t) {
+				for _, p := range nets {
+					if p.Masked().Contains(t) {
+						s = p.Masked().String()
+					}
+				}
+			}
+			if !seen[s] {
+				seen[s] = true
+				netStrs = append(netStrs, s)
+			}
+		}
+		sort.Strings(netStrs)
+	}
+	if cfg.MaxHosts > 0 && len(targets) > cfg.MaxHosts {
+		return nil, fmt.Errorf("%d targets exceeds -max-hosts %d (raise it deliberately if you really mean it)", len(targets), cfg.MaxHosts)
+	}
+	netutil.Shuffle(targets)
+
+	if err := os.MkdirAll(cfg.OutDir, 0o755); err != nil {
+		return nil, err
+	}
+	// Hidden (dot-prefixed) so it doesn't clutter a vault folder listing
+	// alongside the files you actually open.
+	statePath := filepath.Join(cfg.OutDir, ".state.json")
+
+	inv := model.NewInventory()
+	var done []string
+	var marks map[string]int
+	if cfg.Resume {
+		b, err := os.ReadFile(statePath)
+		if err != nil {
+			// Fall back to the old, pre-v26 visible name, so an engagement
+			// started before state.json was hidden can still be resumed.
+			if b2, err2 := os.ReadFile(filepath.Join(cfg.OutDir, "state.json")); err2 == nil {
+				b, err = b2, nil
+			}
+		}
+		if err == nil {
+			var st state
+			if json.Unmarshal(b, &st) == nil && st.Snapshot != nil {
+				inv.Load(st.Snapshot)
+				done, marks = st.Done, st.Progress
+				logx.Infof("resuming: %d phases already done, %d hosts known", len(done), len(st.Snapshot.Hosts))
+			}
+		} else {
+			logx.Warnf("no state file at %s, starting fresh", statePath)
+		}
+	}
+	prog := discover.NewProgress(marks)
+	th := ratelimit.New(prof)
+	inv.Meta.Started = time.Now()
+	inv.Meta.Level, inv.Meta.Profile, inv.Meta.Title = cfg.Level, prof.Name, cfg.Title
+	inv.Meta.Interface = []string{ifi.Name}
+	inv.Meta.Networks = netStrs
+	inv.Meta.SelfIP = self.String()
+	if cfg.SelfIP != "" {
+		inv.Meta.SelfIP = cfg.SelfIP
+	}
+
+	env := &discover.Env{
+		Ctx: ctx, Inv: inv, Th: th, Prog: prog, Iface: ifi, Self: self, Nets: nets, Targets: targets, Workers: prof.Workers,
+		Opt: discover.Options{Ports: cfg.Ports, Communities: cfg.Communities, DNSServer: cfg.DNSServer, DNSSweep: cfg.DNSSweep,
+			Timeout: prof.Timeout, Promisc: true, TraceTargets: cfg.TraceTo},
+	}
+	env.Opt.Promisc = cfg.Promisc
+
+	if cfg.Socks5 != "" {
+		env.Opt.Socks5 = cfg.Socks5
+		// A proxied connect crosses the whole pivot path (us -> proxy ->
+		// target), so give it far more time than a direct-LAN probe, and
+		// keep concurrency modest - we're sharing one tunnel, not a NIC.
+		env.Opt.Timeout = cfg.Socks5Timeout
+		if env.Opt.Timeout <= 0 {
+			env.Opt.Timeout = 5 * time.Second
+		}
+		env.Workers = cfg.Socks5Workers
+		if env.Workers <= 0 {
+			env.Workers = 4
+		}
+		cfg.Skip = append(append([]string{}, cfg.Skip...), socksIncompatible...)
+		logx.Warnf("socks5 mode (%s): forcing skip of %s - these need raw L2/L3 sockets or UDP broadcast/multicast, "+
+			"which a SOCKS5 proxy cannot carry; only local, tcpping, ports and banners can run through a pivot",
+			cfg.Socks5, strings.Join(socksIncompatible, ", "))
+		logx.Infof("socks5 mode: timeout %s per probe, %d workers (override with -socks5-timeout / -socks5-workers)",
+			env.Opt.Timeout, env.Workers)
+		if prof.PPS <= 10 {
+			// The global probes/sec cap (from -profile, "gentle" by
+			// default) is almost always the real bottleneck on a pivoted
+			// scan, not -socks5-timeout/-socks5-workers - those only raise
+			// the ceiling per probe/worker, they don't touch this cap. At
+			// 10 probes/s, a few hundred targets x several ping ports
+			// easily takes minutes. If this isn't a stealth-sensitive
+			// engagement, -profile normal or -profile fast (or a plain
+			// -rate override) raises that cap by 6x-40x.
+			logx.Infof("tip: still on the %q profile (%.0f probes/s cap) - if stealth doesn't matter here, "+
+				"-profile normal or -profile fast (or -rate <n>) is usually what actually speeds up a pivoted scan, "+
+				"more than -socks5-timeout/-socks5-workers alone", prof.Name, prof.PPS)
+		}
+	}
+
+	logx.Infof("interface %s  self %s  networks %s", ifi.Name, self, strings.Join(netStrs, ","))
+	logx.Infof("profile %s: %.0f probes/s max, %d workers, %v between probes to one host, level %d, %d targets",
+		prof.Name, prof.PPS, prof.Workers, prof.HostGap, cfg.Level, len(targets))
+	estimate(cfg, env, prof)
+
+	// ---- passive listener runs for the whole scan ----
+	// Skipped entirely in socks5 mode: it needs the same raw AF_PACKET
+	// capture as arp/icmp, and there is no local segment to listen on when
+	// everything goes out through a pivot anyway.
+	pctx, pcancel := context.WithCancel(ctx)
+	pdone := make(chan struct{})
+	passiveStart := time.Now()
+	if cfg.Socks5 == "" {
+		penv := *env
+		penv.Ctx = pctx
+		go func() {
+			defer close(pdone)
+			if err := discover.Passive(&penv); err != nil {
+				logx.Warnf("passive: %v", err)
+			}
+		}()
+	} else {
+		close(pdone)
+		cfg.PassiveTime = 0
+	}
+
+	// periodic checkpoint
+	cpStop := make(chan struct{})
+	go func() {
+		t := time.NewTicker(20 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				saveState(statePath, inv, done, prog)
+			case <-cpStop:
+				return
+			}
+		}
+	}()
+
+	var names []string
+	for _, p := range phases() {
+		if ctx.Err() != nil {
+			break
+		}
+		if p.level > cfg.Level && !contains(cfg.Only, p.name) {
+			continue
+		}
+		if len(cfg.Only) > 0 && !contains(cfg.Only, p.name) && p.name != "local" {
+			continue
+		}
+		if contains(cfg.Skip, p.name) {
+			continue
+		}
+		if contains(done, p.name) {
+			logx.Infof("phase %s: already done (resume)", p.name)
+			names = append(names, p.name)
+			continue
+		}
+		logx.Infof("== phase %s: %s", p.name, p.desc)
+		t0 := time.Now()
+		if err := p.fn(env); err != nil {
+			logx.Warnf("phase %s: %v", p.name, err)
+		}
+		if ctx.Err() == nil {
+			done = append(done, p.name)
+			names = append(names, p.name)
+		}
+		all, conf := inv.Counts()
+		logx.Infof("phase %s finished in %s - %d hosts known, %d confirmed", p.name, time.Since(t0).Round(time.Second), all, conf)
+		saveState(statePath, inv, done, prog)
+	}
+
+	// keep listening until the minimum passive time has elapsed
+	if ctx.Err() == nil {
+		if rest := cfg.PassiveTime - time.Since(passiveStart); rest > 0 {
+			logx.Infof("passive: listening %s more (use -passive-time to change)", rest.Round(time.Second))
+			ratelimit.Sleep(ctx, rest)
+		}
+	}
+	pcancel()
+	<-pdone
+	close(cpStop)
+
+	discover.BuildTopology(inv)
+	Finalize(inv, netStrs)
+	inv.Meta.Finished = time.Now()
+	inv.Meta.Phases = names
+	saveState(statePath, inv, done, prog) // state.json keeps everything, unfiltered, for -resume
+	if th.Slowdowns() > 0 {
+		logx.Warnf("rate was automatically reduced %d time(s) because of local socket errors", th.Slowdowns())
+	}
+
+	out := inv.Snapshot()
+	if cfg.Socks5 != "" {
+		before := len(out.Hosts)
+		out = scopeToTargets(out, netStrs)
+		logx.Infof("socks5 mode: diagram/export scoped to %s (%d of %d discovered hosts kept - "+
+			"your own LAN/VPN gateways are dropped, they're not part of what you pivoted into)",
+			strings.Join(netStrs, ", "), len(out.Hosts), before)
+	}
+	return out, ctx.Err()
+}
+
+// scopeToTargets drops every host whose IP isn't inside one of the target
+// prefixes (and any link that referenced a dropped host). Used only in
+// -socks5 mode: the "local" phase always records the scanning machine's own
+// interface, gateway and routes for context, which is useful on a normal LAN
+// scan but is just noise (your home network, your VPN gateway...) when what
+// you actually scanned is a target network reached through a pivot.
+func scopeToTargets(snap *model.Snapshot, netStrs []string) *model.Snapshot {
+	var prefixes []netip.Prefix
+	for _, n := range netStrs {
+		if p, err := netip.ParsePrefix(n); err == nil {
+			prefixes = append(prefixes, p)
+		}
+	}
+	if len(prefixes) == 0 {
+		return snap
+	}
+	kept := map[string]bool{}
+	var hosts []*model.Host
+	for _, h := range snap.Hosts {
+		ip, err := netip.ParseAddr(h.PrimaryIP())
+		if err != nil {
+			continue
+		}
+		for _, p := range prefixes {
+			if p.Contains(ip) {
+				hosts = append(hosts, h)
+				kept[h.ID] = true
+				break
+			}
+		}
+	}
+	var links []model.Link
+	for _, l := range snap.Links {
+		if kept[l.A] && kept[l.B] {
+			links = append(links, l)
+		}
+	}
+	out := *snap
+	out.Hosts, out.Links = hosts, links
+	return &out
+}
+
+func estimate(cfg Config, e *discover.Env, p ratelimit.Profile) {
+	onl := 0
+	for _, t := range e.Targets {
+		if e.OnLink(t) {
+			onl++
+		}
+	}
+	per := 1 / p.PPS
+	logx.Infof("rough budget: ARP ~%s for %d on-link addresses; port scan ~%.0f probes per live host (~%s each at this rate)",
+		time.Duration(float64(onl)*per*1.3*float64(time.Second)).Round(time.Second), onl, float64(len(cfg.Ports)),
+		time.Duration(float64(len(cfg.Ports))*per*float64(time.Second)).Round(time.Second))
+}
+
+// Finalize assigns subnets and classifies every host. Safe to call repeatedly.
+func Finalize(inv *model.Inventory, networks []string) {
+	var prefixes []netip.Prefix
+	for _, n := range networks {
+		if p, err := netip.ParsePrefix(n); err == nil {
+			prefixes = append(prefixes, p)
+		}
+	}
+	inv.Each(func(h *model.Host) {
+		if ip, err := netip.ParseAddr(h.PrimaryIP()); err == nil && ip.Is4() && h.Subnet == "" {
+			h.Subnet = netip.PrefixFrom(ip, 24).Masked().String()
+			best := -1
+			for _, p := range prefixes {
+				if p.Contains(ip) && p.Bits() > best {
+					best, h.Subnet = p.Bits(), p.Masked().String()
+				}
+			}
+		}
+		classify.Apply(h)
+	})
+}
