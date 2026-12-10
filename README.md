@@ -1,4 +1,4 @@
-# topnet
+# topnet 
 
 ```mermaid
 flowchart LR
@@ -7,6 +7,12 @@ flowchart LR
     B --> D[network-map.png]
     B --> E["Summary.md + &lt;subnet&gt;/*.md"]
     B --> F["~/.topnet/inventories/*.json"]
+```
+
+## Build
+
+```bash
+go build -trimpath -ldflags "-s -w" -o topnet ./cmd/topnet
 ```
 
 ## Commands
