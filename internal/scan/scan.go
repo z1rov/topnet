@@ -126,6 +126,40 @@ func contains(l []string, s string) bool {
 	return false
 }
 
+func unionStrs(a, b []string) []string {
+	out := append([]string{}, a...)
+	for _, v := range b {
+		if !contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// recordPivot finds-or-creates the model.Pivot entry for this exact
+// proxy/near/far combo in inv.Meta.Pivots and adds this run's target
+// networks to it, so a later -resume run reusing the same -socks5 pivot to
+// scan a different subnet it can already reach - no second tunnel needed -
+// shows up as one pivot fanning out to every subnet it was ever used for,
+// instead of only the last one scanned through it.
+func recordPivot(inv *model.Inventory, cfg Config, netStrs []string) {
+	for i := range inv.Meta.Pivots {
+		p := &inv.Meta.Pivots[i]
+		if p.ProxyAddr == cfg.Socks5 && p.NearIP == cfg.PivotHostNearIP && p.FarIP == cfg.PivotHostFarIP {
+			p.Networks = unionStrs(p.Networks, netStrs)
+			if p.SelfIP == "" {
+				p.SelfIP = inv.Meta.SelfIP
+			}
+			return
+		}
+	}
+	inv.Meta.Pivots = append(inv.Meta.Pivots, model.Pivot{
+		ProxyAddr: cfg.Socks5, SelfIP: inv.Meta.SelfIP,
+		NearIP: cfg.PivotHostNearIP, FarIP: cfg.PivotHostFarIP, Networks: netStrs,
+	})
+}
+
 func saveState(path string, inv *model.Inventory, done []string, prog *discover.Progress) {
 	st := state{Snapshot: inv.Snapshot(), Done: done, Progress: prog.Copy(), Updated: time.Now()}
 	b, err := json.Marshal(st)
@@ -242,13 +276,17 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 	}
 	prog := discover.NewProgress(marks)
 	th := ratelimit.New(prof)
+	priorNetworks := inv.Meta.Networks
 	inv.Meta.Started = time.Now()
 	inv.Meta.Level, inv.Meta.Profile, inv.Meta.Title = cfg.Level, prof.Name, cfg.Title
 	inv.Meta.Interface = []string{ifi.Name}
-	inv.Meta.Networks = netStrs
+	inv.Meta.Networks = unionStrs(priorNetworks, netStrs)
 	inv.Meta.SelfIP = self.String()
 	if cfg.SelfIP != "" {
 		inv.Meta.SelfIP = cfg.SelfIP
+	}
+	if cfg.Socks5 != "" {
+		recordPivot(inv, cfg, netStrs)
 	}
 
 	env := &discover.Env{

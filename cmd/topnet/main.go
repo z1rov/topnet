@@ -240,6 +240,16 @@ func cmdScan(args []string) int {
 			selfIP = "?"
 		}
 		pc := &render.PivotChain{SelfIP: selfIP, ProxyAddr: cfg.Socks5}
+		for _, rec := range snap.Meta.Pivots {
+			if rec.ProxyAddr == cfg.Socks5 && rec.NearIP == cfg.PivotHostNearIP && rec.FarIP == cfg.PivotHostFarIP {
+				pc.Networks = rec.Networks
+				if len(rec.Networks) > 1 {
+					logx.Infof("pivot: this proxy has reached %d subnets across earlier -resume runs (%s) - "+
+						"drawing a line to each", len(rec.Networks), strings.Join(rec.Networks, ", "))
+				}
+				break
+			}
+		}
 		if cfg.PivotHostNearIP != "" || cfg.PivotHostFarIP != "" {
 			pc.Intermediate = &render.PivotHop{
 				NearIP: cfg.PivotHostNearIP,

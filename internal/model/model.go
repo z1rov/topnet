@@ -184,6 +184,20 @@ type Meta struct {
 	Networks  []string  `json:"networks,omitempty"`
 	Title     string    `json:"title,omitempty"`
 	SelfIP    string    `json:"self_ip,omitempty"` // the scanning machine's own address, for the -socks5 pivot-chain diagram
+	Pivots    []Pivot   `json:"pivots,omitempty"`
+}
+
+// Pivot records one -socks5 pivot path used across one or more scan runs
+// against this same -out directory, and every subnet reached through it -
+// a target network can be added to an existing entry by a later -resume run
+// through the same proxy/near/far combo instead of needing its own pivot,
+// which is exactly what a route already open to a second subnet lets you do.
+type Pivot struct {
+	ProxyAddr string   `json:"proxy_addr"`
+	SelfIP    string   `json:"self_ip,omitempty"`
+	NearIP    string   `json:"near_ip,omitempty"`
+	FarIP     string   `json:"far_ip,omitempty"`
+	Networks  []string `json:"networks,omitempty"`
 }
 
 // Snapshot is the serialisable form of an inventory.

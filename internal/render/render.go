@@ -31,6 +31,13 @@ type PivotChain struct {
 	SelfIP       string // your own IP, as seen on the interface that dialled out
 	ProxyAddr    string // host:port of the chisel/ssh/ligolo SOCKS5 endpoint
 	Intermediate *PivotHop
+	// Networks lists every subnet (CIDR) ever scanned through this exact
+	// proxy/near/far combo, across every -resume run against this -out
+	// directory (model.Pivot.Networks) - a connector line is drawn from
+	// this breadcrumb to each one of their panels, so a pivot that can
+	// already reach a second subnet with no extra hop shows as one node
+	// fanning out to both, not as two disconnected scans.
+	Networks []string
 }
 
 // PivotHop is the dual-homed box in the middle of a reverse-tunnel pivot
@@ -487,16 +494,28 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	for _, p := range panels {
 		drawPanel(c, f, p, opt)
 	}
-	// Pivot-host connecting line: a single plain line (same style as every
-	// other panel's connector, no special color/dashing) from the
-	// pivot-chain node down to the subnet panel its matched host belongs
-	// to - not to a specific icon inside (that host was removed from the
-	// grid above, so there's nothing to point at), just to the panel as a
-	// whole, the same way the breadcrumb earlier also just points at
-	// "target network" rather than a specific device.
-	if hasPivotAnchor && pivotMatchFound {
+	// Pivot-host connecting line(s): a plain line (same style as every other
+	// panel's connector, no special color/dashing) from the pivot-chain node
+	// down to every subnet panel it reaches - not to a specific icon inside
+	// (a matched host was removed from the grid above, so there's nothing to
+	// point at there), just to the panel as a whole, the same way the
+	// breadcrumb earlier also just points at "target network" rather than a
+	// specific device. More than one panel here means the same pivot was
+	// reused (via -resume) to reach a second subnet with no extra hop -
+	// pivotChain.Networks already lists every subnet it was ever used for,
+	// so this fans out to all of them instead of only the one last scanned.
+	pivotTargets := map[string]bool{}
+	if pivotMatchFound {
+		pivotTargets[pivotMatchSubnet] = true
+	}
+	if opt.PivotChain != nil {
+		for _, n := range opt.PivotChain.Networks {
+			pivotTargets[n] = true
+		}
+	}
+	if hasPivotAnchor && len(pivotTargets) > 0 {
 		for _, p := range panels {
-			if p.key != pivotMatchSubnet {
+			if !pivotTargets[p.key] {
 				continue
 			}
 			tx, ty := p.x+p.w/2, p.y
@@ -510,7 +529,6 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 				{tx, bend},
 				{tx, ty},
 			}, 2.4, colL2)
-			break
 		}
 	}
 	// legend
