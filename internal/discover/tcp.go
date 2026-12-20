@@ -30,7 +30,7 @@ import (
 // was previously only in QuickPorts.
 var CommonPorts = []int{
 	21, 22, 23, 25, 53, 80, 88, 110, 111, 135, 139, 143, 389, 443, 445, 465, 515, 548, 554, 587, 631,
-	993, 995, 1433, 1521, 1723, 1883, 3000, 3306, 3389, 5000, 5060, 5432, 5555, 5900, 5985, 6379,
+	993, 995, 1433, 1521, 1723, 1883, 3000, 3306, 3389, 5000, 5060, 5432, 5555, 5900, 5985, 5986, 6379,
 	8000, 8006, 8008, 8080, 8081, 8443, 8888, 9000, 9100, 9200, 10000, 27017, 62078,
 }
 
@@ -57,7 +57,7 @@ var PortNames = map[int]string{
 	515: "lpd", 548: "afp", 554: "rtsp", 587: "submission", 631: "ipp", 993: "imaps", 995: "pop3s",
 	1433: "mssql", 1521: "oracle", 1723: "pptp", 1883: "mqtt", 3000: "http-alt", 3306: "mysql",
 	3389: "rdp", 5000: "upnp/http", 5060: "sip", 5432: "postgres", 5555: "adb", 5900: "vnc",
-	5985: "winrm", 6379: "redis", 8000: "http-alt", 8006: "proxmox", 8008: "http-alt", 8080: "http-proxy",
+	5985: "winrm", 5986: "winrm-https", 6379: "redis", 8000: "http-alt", 8006: "proxmox", 8008: "http-alt", 8080: "http-proxy",
 	8081: "http-alt", 8443: "https-alt", 8888: "http-alt", 9000: "http-alt", 9100: "jetdirect",
 	9200: "elasticsearch", 10000: "webmin", 27017: "mongodb", 62078: "iphone-sync",
 }

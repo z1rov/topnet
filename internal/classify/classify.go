@@ -53,7 +53,7 @@ func Apply(h *model.Host) {
 	os := h.OS
 	if os == "" || os == "unknown" {
 		switch {
-		case has(blob, "windows", "microsoft-iis") || open(3389) || open(445) && open(135) || open(5985):
+		case has(blob, "windows", "microsoft-iis") || open(3389) || open(445) && open(135) || open(5985) || open(5986):
 			os = "windows"
 		case has(blob, "ios", "iphone") && (open(62078) || has(vendor, "apple")):
 			os = "ios"

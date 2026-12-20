@@ -93,7 +93,7 @@ func phases() []phase {
 		{"tcpping", 3, "TCP connect ping for routed (off-link) targets", discover.TCPPing},
 		{"dnsptr", 2, "reverse DNS names", discover.DNSPTR},
 		{"ports", 3, "TCP connect scan of live hosts", discover.PortScan},
-		{"smbname", 3, "Windows computer/domain name via SMB2+NTLM (works through -socks5, unlike nbns)", discover.SMBName},
+		{"smbname", 3, "Windows computer/domain name via SMB2+NTLM, falling back to WinRM when 445 is closed (works through -socks5, unlike nbns)", discover.SMBName},
 		{"nbns", 3, "NetBIOS name table of Windows-like hosts", discover.NBNS},
 		{"banners", 3, "SSH/HTTP/TLS banners and certificate names", discover.Banners},
 		{"snmp", 4, "SNMP v2c: sysDescr, ARP, bridge FDB, LLDP tables", discover.SNMP},
@@ -352,7 +352,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 			names = append(names, p.name)
 			continue
 		}
-		logx.Infof("== phase %s: %s", p.name, p.desc)
+		logx.Infof("phase %s: %s", p.name, p.desc)
 		t0 := time.Now()
 		if err := p.fn(env); err != nil {
 			logx.Warnf("phase %s: %v", p.name, err)
@@ -362,7 +362,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 			names = append(names, p.name)
 		}
 		all, conf := inv.Counts()
-		logx.Infof("phase %s finished in %s - %d hosts known, %d confirmed", p.name, time.Since(t0).Round(time.Second), all, conf)
+		logx.Okf("phase %s finished in %s - %d hosts known, %d confirmed", p.name, time.Since(t0).Round(time.Second), all, conf)
 		saveState(statePath, inv, done, prog)
 	}
 

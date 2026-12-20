@@ -29,6 +29,8 @@ import (
 
 const version = "0.5.3"
 
+var bannerInfo = []string{"v" + version, "Author: z1rov (www.zirov.net)"}
+
 // banner is the startup ASCII art, printed once via logx.Banner - colored
 // in the same purple as the rest of the CLI's output, or plain text if
 // colors are off/-q is set.
@@ -37,7 +39,7 @@ const banner = `╋┏┓┏┓┏┓┏┓╋
    ┛      `
 
 func usage() {
-	logx.Banner(banner)
+	logx.Banner(banner, bannerInfo...)
 	fmt.Fprintf(os.Stderr, `topnet %s - gentle network discovery and diagram generator (Linux)
 
 Usage:
@@ -212,11 +214,7 @@ func cmdScan(args []string) int {
 			cfg.PivotHostFarIP = strings.TrimSpace(parts[1])
 		}
 	}
-	logx.Banner(banner)
-	// Printed on every run so a stale binary (an old build still sitting
-	// around, or a zip extracted without overwriting) is obvious from the
-	// log instead of causing confusing "it should do X but doesn't" reports.
-	logx.Infof("topnet %s", version)
+	logx.Banner(banner, bannerInfo...)
 	loadOUI(ouiFile)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -351,7 +349,7 @@ func writeOutputs(snap *model.Snapshot, dir string, png, extra bool, ro render.O
 		parts = append(parts, fmt.Sprintf("%d %s", v, k))
 	}
 	sort.Strings(parts)
-	logx.Infof("result: %d devices (%d confirmed alive): %s", all, conf, strings.Join(parts, ", "))
+	logx.Okf("result: %d devices (%d confirmed alive): %s", all, conf, strings.Join(parts, ", "))
 	pngName := ""
 	if png {
 		pngName = "network-map.png"

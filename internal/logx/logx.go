@@ -24,8 +24,9 @@ const (
 	// Primary accent, 24-bit color - #4b0082 (indigo/purple).
 	ansiPurple = "\033[38;2;75;0;130m"
 	// Warnings/errors - a strong, bold red.
-	ansiRed  = "\033[1;38;2;220;20;20m"
-	ansiCyan = "\033[36m"
+	ansiRed   = "\033[1;38;2;220;20;20m"
+	ansiCyan  = "\033[36m"
+	ansiGreen = "\033[32m"
 )
 
 func init() {
@@ -56,21 +57,28 @@ func out(prefix, code, format string, a ...any) {
 // Infof prints a normal progress message.
 func Infof(format string, a ...any) {
 	if !Quiet {
-		out("[*]", ansiPurple, format, a...)
+		out("[INFO]", ansiPurple, format, a...)
+	}
+}
+
+// Okf prints a successful result (a phase or the whole scan finishing cleanly).
+func Okf(format string, a ...any) {
+	if !Quiet {
+		out("[OK]", ansiGreen, format, a...)
 	}
 }
 
 // Warnf prints a warning.
-func Warnf(format string, a ...any) { out("[!]", ansiRed, format, a...) }
+func Warnf(format string, a ...any) { out("[WARN]", ansiRed, format, a...) }
 
 // Errorf prints a hard error (distinct from Warnf: this means the run
 // failed or is about to).
-func Errorf(format string, a ...any) { out("[x]", ansiRed, format, a...) }
+func Errorf(format string, a ...any) { out("[ERROR]", ansiRed, format, a...) }
 
 // Debugf prints only when -v is set.
 func Debugf(format string, a ...any) {
 	if Verbose {
-		out("[.]", ansiCyan, format, a...)
+		out("[DEBUG]", ansiCyan, format, a...)
 	}
 }
 
@@ -79,7 +87,7 @@ func Debugf(format string, a ...any) {
 // colors are disabled or -q was passed. A blank line is printed before and
 // after so the art has breathing room instead of hugging the prompt/usage
 // text above and below it.
-func Banner(s string) {
+func Banner(s string, extra ...string) {
 	if Quiet {
 		return
 	}
@@ -88,10 +96,16 @@ func Banner(s string) {
 	if NoColor {
 		fmt.Fprintln(os.Stderr)
 		fmt.Fprintln(os.Stderr, s)
+		for _, l := range extra {
+			fmt.Fprintln(os.Stderr, l)
+		}
 		fmt.Fprintln(os.Stderr)
 		return
 	}
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, ansiPurple+s+ansiReset)
+	for _, l := range extra {
+		fmt.Fprintln(os.Stderr, ansiDim+l+ansiReset)
+	}
 	fmt.Fprintln(os.Stderr)
 }

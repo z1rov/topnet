@@ -5,6 +5,8 @@ package discover
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -26,7 +28,10 @@ import (
 // UDP broadcast and force-skipped under -socks5) it works fine through a
 // SOCKS5 pivot: it goes through e.dial, same as the ports/banners phases.
 func SMBName(e *Env) error {
-	type job struct{ ip netip.Addr }
+	type job struct {
+		ip     netip.Addr
+		method string // "smb" (445), "winrm" (5985) or "winrms" (5986)
+	}
 	var jobs []job
 	snap := e.Inv.Snapshot()
 	for _, h := range snap.Hosts {
@@ -37,25 +42,50 @@ func SMBName(e *Env) error {
 		if err != nil {
 			continue
 		}
+		has445, has5985, has5986 := false, false, false
 		for _, p := range h.Ports {
-			if p.Port == 445 && p.State == "open" {
-				jobs = append(jobs, job{ip})
-				break
+			if p.State != "open" {
+				continue
 			}
+			switch p.Port {
+			case 445:
+				has445 = true
+			case 5985:
+				has5985 = true
+			case 5986:
+				has5986 = true
+			}
+		}
+		switch {
+		case has445:
+			jobs = append(jobs, job{ip, "smb"})
+		case has5985:
+			jobs = append(jobs, job{ip, "winrm"})
+		case has5986:
+			jobs = append(jobs, job{ip, "winrms"})
 		}
 	}
 	if len(jobs) == 0 {
 		return nil
 	}
-	logx.Infof("smbname: %d hosts with 445 open", len(jobs))
+	logx.Infof("smbname: %d hosts (445, falling back to 5985/5986 when 445 is closed)", len(jobs))
 	e.ForEach("smbname", len(jobs), 0, func(i int) {
-		ip := jobs[i].ip
-		e.Probe(ip.String(), func() {
-			name, domain, err := grabSMBName(e, ip)
+		j := jobs[i]
+		e.Probe(j.ip.String(), func() {
+			var name, domain string
+			var err error
+			switch j.method {
+			case "smb":
+				name, domain, err = grabSMBName(e, j.ip)
+			case "winrm":
+				name, domain, err = grabWinRMName(e, j.ip, 5985, false)
+			case "winrms":
+				name, domain, err = grabWinRMName(e, j.ip, 5986, true)
+			}
 			if err != nil || name == "" {
 				return
 			}
-			e.Inv.UpdateIP(ip.String(), "", "smb", func(h *model.Host) {
+			e.Inv.UpdateIP(j.ip.String(), "", j.method, func(h *model.Host) {
 				// The DNS computer name NTLM hands back is often the full
 				// FQDN (e.g. "DC01.INLANEFREIGHT.LOCAL") - strip the domain
 				// suffix so the diagram shows the short hostname and the
@@ -104,6 +134,85 @@ func grabSMBName(e *Env, ip netip.Addr) (name, domain string, err error) {
 		return "", "", err
 	}
 	return parseNTLMChallenge(resp)
+}
+
+// grabWinRMName is the SMBName fallback for a host with 445 closed: WinRM's
+// HTTP listener (5985 plain, 5986 TLS) does the same NTLMSSP exchange as SMB
+// to authenticate, and a bare POST carrying our own NTLM NEGOTIATE message
+// in the Authorization header gets the exact same CHALLENGE back, with the
+// same computer/domain name in its TargetInfo AV_PAIRs - parseNTLMChallenge
+// reads it identically regardless of which protocol carried it.
+func grabWinRMName(e *Env, ip netip.Addr, port int, useTLS bool) (name, domain string, err error) {
+	conn, st := e.dial(ip, port)
+	if st != "open" || conn == nil {
+		return "", "", fmt.Errorf("%d not open", port)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(e.Opt.Timeout))
+
+	var c net.Conn = conn
+	if useTLS {
+		tc := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+		if err := tc.Handshake(); err != nil {
+			return "", "", err
+		}
+		c = tc
+	}
+
+	authz := base64.StdEncoding.EncodeToString(ntlmNegotiateMessage())
+	req := fmt.Sprintf("POST /wsman HTTP/1.1\r\nHost: %s\r\nContent-Length: 0\r\nAuthorization: Negotiate %s\r\nConnection: close\r\n\r\n",
+		ip.String(), authz)
+	if _, err := c.Write([]byte(req)); err != nil {
+		return "", "", err
+	}
+	head, err := readHTTPHeaders(c, 8192)
+	if err != nil {
+		return "", "", err
+	}
+	for _, line := range strings.Split(head, "\r\n") {
+		if len(line) < 17 || !strings.EqualFold(line[:17], "WWW-Authenticate:") {
+			continue
+		}
+		fields := strings.Fields(line[17:])
+		if len(fields) != 2 {
+			continue
+		}
+		if !strings.EqualFold(fields[0], "Negotiate") && !strings.EqualFold(fields[0], "NTLM") {
+			continue
+		}
+		raw, derr := base64.StdEncoding.DecodeString(fields[1])
+		if derr != nil {
+			continue
+		}
+		if name, domain, err = parseNTLMChallenge(raw); err == nil {
+			return name, domain, nil
+		}
+	}
+	return "", "", fmt.Errorf("no NTLM challenge in WWW-Authenticate")
+}
+
+// readHTTPHeaders reads up to max bytes from c, stopping at the blank line
+// that ends an HTTP header block, and returns the header text (without the
+// status line's trailing body, which this caller never needs).
+func readHTTPHeaders(c net.Conn, max int) (string, error) {
+	buf := make([]byte, 0, max)
+	chunk := make([]byte, 512)
+	for len(buf) < max {
+		n, err := c.Read(chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			if i := bytes.Index(buf, []byte("\r\n\r\n")); i >= 0 {
+				return string(buf[:i]), nil
+			}
+		}
+		if err != nil {
+			if len(buf) > 0 {
+				return string(buf), nil
+			}
+			return "", err
+		}
+	}
+	return string(buf), nil
 }
 
 // ---- wire framing: 4-byte NetBIOS-session-style length prefix + raw SMB2 ----
