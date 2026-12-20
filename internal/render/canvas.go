@@ -40,6 +40,51 @@ func NewCanvas(w, h int, bg rgb) *Canvas {
 func (c *Canvas) W() int { return c.Img.Bounds().Dx() }
 func (c *Canvas) H() int { return c.Img.Bounds().Dy() }
 
+func lerp8(a, b uint8, t float64) uint8 { return uint8(float64(a) + (float64(b)-float64(a))*t) }
+
+func bilerp(c00, c10, c01, c11 color.NRGBA, fx, fy float64) color.NRGBA {
+	top := color.NRGBA{R: lerp8(c00.R, c10.R, fx), G: lerp8(c00.G, c10.G, fx), B: lerp8(c00.B, c10.B, fx), A: lerp8(c00.A, c10.A, fx)}
+	bot := color.NRGBA{R: lerp8(c01.R, c11.R, fx), G: lerp8(c01.G, c11.G, fx), B: lerp8(c01.B, c11.B, fx), A: lerp8(c01.A, c11.A, fx)}
+	return color.NRGBA{R: lerp8(top.R, bot.R, fy), G: lerp8(top.G, bot.G, fy), B: lerp8(top.B, bot.B, fy), A: lerp8(top.A, bot.A, fy)}
+}
+
+// Upscale returns img scaled up by an integer factor using bilinear
+// interpolation (no new dependency: plain stdlib image/color math), so the
+// exported PNG stays crisp when zoomed in an Obsidian/Excalidraw viewer
+// instead of looking soft at its original, layout-driven pixel size.
+func Upscale(img *image.RGBA, factor int) *image.RGBA {
+	if factor <= 1 {
+		return img
+	}
+	sw, sh := img.Bounds().Dx(), img.Bounds().Dy()
+	dw, dh := sw*factor, sh*factor
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := 0; y < dh; y++ {
+		sy := float64(y) / float64(factor)
+		y0 := int(sy)
+		y1 := y0 + 1
+		if y1 >= sh {
+			y1 = sh - 1
+		}
+		fy := sy - float64(y0)
+		for x := 0; x < dw; x++ {
+			sx := float64(x) / float64(factor)
+			x0 := int(sx)
+			x1 := x0 + 1
+			if x1 >= sw {
+				x1 = sw - 1
+			}
+			fx := sx - float64(x0)
+			c00 := color.NRGBAModel.Convert(img.At(x0, y0)).(color.NRGBA)
+			c10 := color.NRGBAModel.Convert(img.At(x1, y0)).(color.NRGBA)
+			c01 := color.NRGBAModel.Convert(img.At(x0, y1)).(color.NRGBA)
+			c11 := color.NRGBAModel.Convert(img.At(x1, y1)).(color.NRGBA)
+			out.Set(x, y, bilerp(c00, c10, c01, c11, fx, fy))
+		}
+	}
+	return out
+}
+
 func (c *Canvas) col(cl rgb) rgb {
 	cl.A = uint8(float64(cl.A) * c.alpha)
 	return cl

@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -99,7 +100,15 @@ func WriteSummary(snap *model.Snapshot, dir string, pngName string) error {
 	}
 	embed := ""
 	if pngName != "" {
-		embed = fmt.Sprintf("![[%s]]\n\n", pngName)
+		// Embedded as a base64 data URI, not a "![[filename]]" wiki-link -
+		// a wiki-link breaks the moment anything (an Obsidian image-renaming
+		// plugin, a manual rename) touches the PNG's filename on disk. A
+		// data URI has no filename to go stale: the bytes are baked directly
+		// into this Markdown file, so the picture stays attached to it no
+		// matter what happens to network-map.png afterwards.
+		if b, err := os.ReadFile(filepath.Join(dir, pngName)); err == nil {
+			embed = fmt.Sprintf("![network map](data:image/png;base64,%s)\n\n", base64.StdEncoding.EncodeToString(b))
+		}
 	}
 	content := fmt.Sprintf(
 		"# %s\n\n%s*author: z1rov*\n\n## Notes\n\n1. e.g. first compromise [[172-16-8-120]] (Obsidian finds a host by its\n"+

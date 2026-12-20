@@ -444,16 +444,31 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 		c.Line(p[0], p[1]+iconSz/2+52, p[0], bbY, 2.4, colL2)
 	}
 	if len(core) > 0 && len(shelves) > 0 {
-		bbXs = append(bbXs, railX)
+		trunkX := railX
+		if len(shelves) == 1 {
+			// A single row of panels doesn't need the shared left-margin
+			// rail that multiple rows fan out from - that only made sense
+			// as a common trunk several shelves could branch off at
+			// different heights. With one shelf it just forced a pointless
+			// detour out to the margin and back, so the trunk sits under
+			// the core devices themselves instead, going straight down.
+			minC, maxC := bbXs[0], bbXs[0]
+			for _, v := range bbXs {
+				minC, maxC = math.Min(minC, v), math.Max(maxC, v)
+			}
+			trunkX = (minC + maxC) / 2
+		} else {
+			bbXs = append(bbXs, railX)
+		}
 		minX, maxX := bbXs[0], bbXs[0]
 		for _, v := range bbXs {
 			minX, maxX = math.Min(minX, v), math.Max(maxX, v)
 		}
 		c.Line(minX, bbY, maxX, bbY, 2.4, colL2)
-		c.Line(railX, bbY, railX, shelfBus[len(shelves)-1], 2.4, colL2)
+		c.Line(trunkX, bbY, trunkX, shelfBus[len(shelves)-1], 2.4, colL2)
 		for i, s := range shelves {
 			last := s.ps[len(s.ps)-1]
-			c.Line(railX, shelfBus[i], last.x+last.w/2, shelfBus[i], 2.4, colL2)
+			c.Line(trunkX, shelfBus[i], last.x+last.w/2, shelfBus[i], 2.4, colL2)
 			for _, p := range s.ps {
 				c.Line(p.x+p.w/2, shelfBus[i], p.x+p.w/2, p.y, 2.4, colL2)
 			}
@@ -485,7 +500,10 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 				continue
 			}
 			tx, ty := p.x+p.w/2, p.y
-			bend := (pivotAnchor.Y + ty) / 2
+			bend := bbY
+			if bend <= pivotAnchor.Y || bend >= ty {
+				bend = (pivotAnchor.Y + ty) / 2
+			}
 			c.Polyline([]pt{
 				{pivotAnchor.X, pivotAnchor.Y},
 				{pivotAnchor.X, bend},
@@ -505,7 +523,7 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	}
 	defer out.Close()
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	return enc.Encode(out, c.Img)
+	return enc.Encode(out, Upscale(c.Img, 2))
 }
 
 func drawLinkLine(c *Canvas, x1, y1, x2, y2 float64, kind string) {
