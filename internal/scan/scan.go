@@ -67,6 +67,8 @@ type Config struct {
 	// addresses on its own, it only ever talks to a local SOCKS5 port.
 	PivotHostNearIP string // its address reachable from your side (VPN/attacker network)
 	PivotHostFarIP  string // its address on the target's internal network
+
+	ProfileExplicit bool
 }
 
 // socksIncompatible are phases that need raw L2/L3 sockets or UDP and simply
@@ -147,6 +149,14 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 	}
 	if cfg.Workers > 0 {
 		prof.Workers = cfg.Workers
+	}
+	if cfg.Socks5 != "" && !cfg.ProfileExplicit {
+		if prof.PPS < 150 {
+			prof.PPS = 150
+		}
+		prof.HostGap = 0
+		logx.Infof("socks5 mode: no -profile/-rate/-workers given, auto-raising the probe-rate cap to %.0f/s and dropping "+
+			"the per-host gap (pass -profile/-rate explicitly to keep the slower %q default)", prof.PPS, cfg.Profile)
 	}
 	ifi, err := netutil.PickInterface(cfg.Iface)
 	if err != nil {
@@ -259,7 +269,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 		}
 		env.Workers = cfg.Socks5Workers
 		if env.Workers <= 0 {
-			env.Workers = 4
+			env.Workers = 20
 		}
 		cfg.Skip = append(append([]string{}, cfg.Skip...), socksIncompatible...)
 		logx.Warnf("socks5 mode (%s): forcing skip of %s - these need raw L2/L3 sockets or UDP broadcast/multicast, "+

@@ -72,12 +72,6 @@ func SMBName(e *Env) error {
 				}
 				if domain != "" {
 					h.Domain = domain
-					if h.OSDetail == "" || strings.HasPrefix(h.OSDetail, "dhcp-vendor") {
-						h.OSDetail = "Windows"
-					}
-					if h.OS == "" {
-						h.OS = "windows"
-					}
 				}
 			})
 		})

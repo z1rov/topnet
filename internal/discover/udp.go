@@ -164,7 +164,6 @@ func parseNBSTAT(e *Env, ip netip.Addr, b []byte) {
 		mac = macStr(b[o : o+6])
 	}
 	e.Inv.UpdateIP(ip.String(), mac, "nbns", func(h *model.Host) {
-		h.OS = "windows"
 		h.AddName(clip(host, 15))
 		if group != "" {
 			h.AddService("netbios-domain:" + clip(group, 15))

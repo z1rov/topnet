@@ -152,7 +152,7 @@ func cmdScan(args []string) int {
 	fs.StringVar(&socksAddr, "socks5", "", "host:port of a SOCKS5 proxy (chisel --reverse, ssh -D, ligolo socks...); "+
 		"pivots tcpping/ports/banners through it and auto-skips arp/icmp/mdns/ssdp/nbns/snmp/trace/dnsptr")
 	fs.DurationVar(&socksTimeout, "socks5-timeout", 0, "per-probe timeout through -socks5 (default 5s)")
-	fs.IntVar(&socksWorkers, "socks5-workers", 0, "worker cap through -socks5 (default 4; it's one shared tunnel, not a NIC)")
+	fs.IntVar(&socksWorkers, "socks5-workers", 0, "worker cap through -socks5 (default 20; it's one shared tunnel, not a NIC)")
 	fs.StringVar(&cfg.SelfIP, "self-ip", "", "override the \"YOU\" address shown in the -socks5 pivot-chain diagram "+
 		"(needed with a reverse tunnel - chisel --reverse etc - since the proxy is a local port and the far end "+
 		"actually sees your VPN/tun IP, not your default-route interface)")
@@ -173,6 +173,12 @@ func cmdScan(args []string) int {
 	if noColor {
 		logx.NoColor = true
 	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "profile", "rate", "workers":
+			cfg.ProfileExplicit = true
+		}
+	})
 
 	var err error
 	if cfg.Ports, err = parsePorts(ports); err != nil {
