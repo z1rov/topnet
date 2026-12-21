@@ -316,6 +316,40 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 		}
 		y += s.h + 30
 	}
+	// perGatewayLinks is true only when every core device is its own
+	// subnet's one and only gateway/firewall, and every panel has exactly
+	// one of them (a clean 1:1 pairing, e.g. two pivoted subnets each with
+	// their own OPNsense). Only then does each gateway get a direct dashed
+	// line straight down to its own panel instead of all of them sharing
+	// one backbone trunk - with one gateway per subnet that shared rail was
+	// just an indirect way of saying what a direct line says better, and
+	// made the dedicated pivot-to-second-subnet line below look like it was
+	// retracing the same path. Any messier case (no gateway detected, one
+	// gateway serving several panels, a router mixed in) falls back to the
+	// original shared-trunk backbone, unchanged.
+	coreForSubnet := map[string]*model.Host{}
+	for _, h := range core {
+		if !(h.Gateway || h.Type == "firewall") {
+			coreForSubnet = nil
+			break
+		}
+		sn := subnetOf(h, selfSubnet)
+		if coreForSubnet[sn] != nil {
+			coreForSubnet = nil
+			break
+		}
+		coreForSubnet[sn] = h
+	}
+	perGatewayLinks := len(coreForSubnet) > 1 && len(coreForSubnet) == len(core) && len(coreForSubnet) == len(panels)
+	if perGatewayLinks {
+		for _, p := range panels {
+			if coreForSubnet[p.key] == nil {
+				perGatewayLinks = false
+				break
+			}
+		}
+	}
+
 	legendKinds := legendFor(hosts)
 	// Only list a line style in the legend if it's actually drawn
 	// somewhere in this diagram - a key entry for "LLDP / CDP neighbour"
@@ -332,6 +366,7 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 			break
 		}
 	}
+	usedLinkKind["gwlink"] = perGatewayLinks
 	legendLineItems := make([]legendLineItem, 0, len(allLineStyles))
 	for _, it := range allLineStyles {
 		if usedLinkKind[it.kind] {
@@ -393,14 +428,14 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	}
 	c.Text(f.Reg, margin, titleY+22, sub, colMuted, 0)
 
-	var pivotAnchor pt
+	var pivotAnchor, pivotRightAnchor pt
 	var hasPivotAnchor bool
 	if opt.PivotChain != nil {
 		target := "target network"
 		if len(snap.Meta.Networks) > 0 {
 			target = strings.Join(snap.Meta.Networks, ", ")
 		}
-		pivotAnchor, hasPivotAnchor = drawPivotChain(c, f, margin, int(pivotY), opt.PivotChain, target)
+		pivotAnchor, pivotRightAnchor, hasPivotAnchor = drawPivotChain(c, f, margin, int(pivotY), opt.PivotChain, target)
 	}
 
 	// ---- core row ----
@@ -437,40 +472,60 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	// already avoid, and the duplicate line it drew alongside the
 	// dedicated pivot-match connector below is what looked like a double
 	// line in a pivoted scan with no detected gateway.
-	var bbXs []float64
-	for _, h := range core {
-		p := corePos[h.ID]
-		bbXs = append(bbXs, p[0])
-		c.Line(p[0], p[1]+iconSz/2+52, p[0], bbY, 2.4, colL2)
-	}
-	if len(core) > 0 && len(shelves) > 0 {
-		trunkX := railX
-		if len(shelves) == 1 {
-			// A single row of panels doesn't need the shared left-margin
-			// rail that multiple rows fan out from - that only made sense
-			// as a common trunk several shelves could branch off at
-			// different heights. With one shelf it just forced a pointless
-			// detour out to the margin and back, so the trunk sits under
-			// the core devices themselves instead, going straight down.
-			minC, maxC := bbXs[0], bbXs[0]
-			for _, v := range bbXs {
-				minC, maxC = math.Min(minC, v), math.Max(maxC, v)
+	if perGatewayLinks {
+		// Each gateway is the one and only firewall for its own subnet, so
+		// it gets a direct dashed line straight down to its own panel -
+		// clearer than funnelling every gateway through one shared trunk
+		// when there's no actual sharing going on.
+		for _, h := range core {
+			p := corePos[h.ID]
+			sn := subnetOf(h, selfSubnet)
+			for _, pnl := range panels {
+				if pnl.key != sn {
+					continue
+				}
+				tx, ty := pnl.x+pnl.w/2, pnl.y
+				c.Dashed(p[0], p[1]+iconSz/2+2, p[0], bbY, 2.4, 9, 6, colL2)
+				c.Dashed(p[0], bbY, tx, bbY, 2.4, 9, 6, colL2)
+				c.Dashed(tx, bbY, tx, ty, 2.4, 9, 6, colL2)
 			}
-			trunkX = (minC + maxC) / 2
-		} else {
-			bbXs = append(bbXs, railX)
 		}
-		minX, maxX := bbXs[0], bbXs[0]
-		for _, v := range bbXs {
-			minX, maxX = math.Min(minX, v), math.Max(maxX, v)
+	} else {
+		var bbXs []float64
+		for _, h := range core {
+			p := corePos[h.ID]
+			bbXs = append(bbXs, p[0])
+			c.Line(p[0], p[1]+iconSz/2+52, p[0], bbY, 2.4, colL2)
 		}
-		c.Line(minX, bbY, maxX, bbY, 2.4, colL2)
-		c.Line(trunkX, bbY, trunkX, shelfBus[len(shelves)-1], 2.4, colL2)
-		for i, s := range shelves {
-			last := s.ps[len(s.ps)-1]
-			c.Line(trunkX, shelfBus[i], last.x+last.w/2, shelfBus[i], 2.4, colL2)
-			for _, p := range s.ps {
-				c.Line(p.x+p.w/2, shelfBus[i], p.x+p.w/2, p.y, 2.4, colL2)
+		if len(core) > 0 && len(shelves) > 0 {
+			trunkX := railX
+			if len(shelves) == 1 {
+				// A single row of panels doesn't need the shared left-margin
+				// rail that multiple rows fan out from - that only made sense
+				// as a common trunk several shelves could branch off at
+				// different heights. With one shelf it just forced a pointless
+				// detour out to the margin and back, so the trunk sits under
+				// the core devices themselves instead, going straight down.
+				minC, maxC := bbXs[0], bbXs[0]
+				for _, v := range bbXs {
+					minC, maxC = math.Min(minC, v), math.Max(maxC, v)
+				}
+				trunkX = (minC + maxC) / 2
+			} else {
+				bbXs = append(bbXs, railX)
+			}
+			minX, maxX := bbXs[0], bbXs[0]
+			for _, v := range bbXs {
+				minX, maxX = math.Min(minX, v), math.Max(maxX, v)
+			}
+			c.Line(minX, bbY, maxX, bbY, 2.4, colL2)
+			c.Line(trunkX, bbY, trunkX, shelfBus[len(shelves)-1], 2.4, colL2)
+			for i, s := range shelves {
+				last := s.ps[len(s.ps)-1]
+				c.Line(trunkX, shelfBus[i], last.x+last.w/2, shelfBus[i], 2.4, colL2)
+				for _, p := range s.ps {
+					c.Line(p.x+p.w/2, shelfBus[i], p.x+p.w/2, p.y, 2.4, colL2)
+				}
 			}
 		}
 	}
@@ -520,32 +575,33 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 			}
 			viaOwnGateway := p.key != pivotMatchSubnet && coreSubnets[p.key]
 			tx, ty := p.x+p.w/2, p.y
-			bend := bbY
 			if viaOwnGateway {
-				// Its own gateway's line already runs the backbone's bbY
-				// row - sharing that same row would draw the dashed line
-				// almost exactly on top of it for most of its horizontal
-				// run, looking like one glitchy doubled line rather than
-				// two distinct paths. A row of its own, well above it,
-				// keeps both legible even where they end up at the same x.
-				bend = pivotAnchor.Y + (bbY-pivotAnchor.Y)*0.45
+				// This subnet already has its own gateway wired in by the
+				// dashed gwlink lines above - a second line sharing the
+				// breadcrumb's own vertical column (like the primary
+				// connector below) would start right on top of it and read
+				// as one path splitting oddly rather than two separate
+				// ones. Starting from the pivot node's right edge instead
+				// keeps it a plain, normal-style line (same as every other
+				// connector - no reason to dash it) while visibly departing
+				// from a different point than the real matched-host hop.
+				c.Polyline([]pt{
+					{pivotRightAnchor.X, pivotRightAnchor.Y},
+					{tx, pivotRightAnchor.Y},
+					{tx, ty},
+				}, 2.4, colL2)
+				continue
 			}
+			bend := bbY
 			if bend <= pivotAnchor.Y || bend >= ty {
 				bend = (pivotAnchor.Y + ty) / 2
 			}
-			path := []pt{
+			c.Polyline([]pt{
 				{pivotAnchor.X, pivotAnchor.Y},
 				{pivotAnchor.X, bend},
 				{tx, bend},
 				{tx, ty},
-			}
-			if viaOwnGateway {
-				for i := 0; i+1 < len(path); i++ {
-					c.Dashed(path[i].X, path[i].Y, path[i+1].X, path[i+1].Y, 2.4, 9, 6, colAccent)
-				}
-				continue
-			}
-			c.Polyline(path, 2.4, colL2)
+			}, 2.4, colL2)
 		}
 	}
 	// legend
@@ -566,7 +622,7 @@ func drawLinkLine(c *Canvas, x1, y1, x2, y2 float64, kind string) {
 	if col == (rgb{}) {
 		col = colL2
 	}
-	if kind == "route" {
+	if kind == "route" || kind == "gwlink" {
 		c.Dashed(x1, y1, x2, y2, 2.4, 9, 6, col)
 	} else {
 		c.Line(x1, y1, x2, y2, 2.4, col)
@@ -1016,6 +1072,7 @@ type legendLineItem struct{ kind, label string }
 var allLineStyles = []legendLineItem{
 	{"l2", "switch port (L2)"}, {"lldp", "LLDP / CDP neighbour"},
 	{"route", "routed hop"}, {"gateway", "internet uplink"},
+	{"gwlink", "gateway's own subnet"},
 }
 
 func drawLegend(c *Canvas, f *Fonts, items []legendItem, lineItems []legendLineItem, x, y, w, h, iconsPerRow int) {
@@ -1083,7 +1140,7 @@ const pivotIconSz = iconSz
 // the intermediate pivot-host node (for PNG to draw a connecting line down
 // to that same host's icon in its subnet panel, when MatchedHostID is set)
 // and whether there was an intermediate node at all.
-func drawPivotChain(c *Canvas, f *Fonts, x, y int, pc *PivotChain, target string) (pt, bool) {
+func drawPivotChain(c *Canvas, f *Fonts, x, y int, pc *PivotChain, target string) (pt, pt, bool) {
 	type node struct {
 		kind  string
 		os    string // for the corner OS badge, same as any other icon - "" means no badge
@@ -1197,5 +1254,9 @@ func drawPivotChain(c *Canvas, f *Fonts, x, y int, pc *PivotChain, target string
 			c.Text(f.Tiny, (x1+x2)/2, iconCY-10, arrowLabels[i], colFaint, 1)
 		}
 	}
-	return intermediateAnchor, hasIntermediate
+	var rightAnchor pt
+	if hasIntermediate {
+		rightAnchor = pt{X: centers[1] + pivotIconSz/2, Y: iconCY}
+	}
+	return intermediateAnchor, rightAnchor, hasIntermediate
 }
