@@ -66,26 +66,46 @@ func Markdown(snap *model.Snapshot, dir, pivotHostID string) error {
 	return nil
 }
 
+// summaryImgRe matches the single data-URI image line WriteSummary writes at
+// the top of Summary.md, so a later run can refresh just that line (the PNG
+// changes every scan) without touching anything the user typed below it.
+var summaryImgRe = regexp.MustCompile(`(?m)^!\[network map\]\(data:image/png;base64,[A-Za-z0-9+/=]*\)$`)
+
 // WriteSummary creates Summary.md for the whole engagement, at the top level
 // of the output directory (not one per subnet) - a plain notes/credentials
-// scratchpad, meant to be filled in by hand as the
-// engagement goes on. Unlike the host and overview pages (which are
-// regenerated fresh from scan data every run), Summary.md is only ever
-// created once: if it already exists, this leaves it untouched, so
-// re-scanning (another pivot hop, -resume, a newly found subnet) never
-// clobbers notes or credentials you've already written down. Every subnet
-// panel in the diagram links to this same file via its own "Summary" box
-// ("[[Summary]]" resolves by filename regardless of which panel it's
-// clicked from). When pngName is non-empty (the scan wrote a static PNG),
-// it's embedded at the top via Obsidian's wiki-embed syntax, so the diagram
-// shows up right there without opening the Excalidraw file. The Notes
-// section ships with one example line showing the [[wiki-link]] syntax for
-// jumping straight to a host's own page, since that page can be nested a
-// subnet folder or two away.
+// scratchpad, meant to be filled in by hand as the engagement goes on. Unlike
+// the host pages (regenerated fresh from scan data every run), everything
+// below the image in Summary.md is only ever written once: if the file
+// already exists, this leaves the rest of it untouched, so re-scanning
+// (another pivot hop, -resume, a newly found subnet) never clobbers notes or
+// credentials written down by hand. The embedded picture is the one
+// exception - it's replaced in place with the freshly-rendered PNG every
+// run (via summaryImgRe, matched against the exact line this function itself
+// writes) so the diagram shown here doesn't go stale, while the Notes/
+// Credentials sections below it are never touched. If that line can't be
+// found in an existing file (edited by hand into something else, or from an
+// older version of the tool), nothing is changed - overwriting blind, in the
+// wrong spot, is worse than leaving a stale picture. Embedded as a base64
+// data URI, not a "![[filename]]" wiki-link - a wiki-link breaks the moment
+// anything (an Obsidian image-renaming plugin, a manual rename) touches the
+// PNG's filename on disk.
 func WriteSummary(snap *model.Snapshot, dir string, pngName string) error {
 	path := filepath.Join(dir, "Summary.md")
-	if _, err := os.Stat(path); err == nil {
-		return nil // already there - never overwrite hand-written notes
+	embed := ""
+	if pngName != "" {
+		if b, err := os.ReadFile(filepath.Join(dir, pngName)); err == nil {
+			embed = fmt.Sprintf("![network map](data:image/png;base64,%s)", base64.StdEncoding.EncodeToString(b))
+		}
+	}
+	if existing, err := os.ReadFile(path); err == nil {
+		if embed == "" || !summaryImgRe.Match(existing) {
+			return nil
+		}
+		updated := summaryImgRe.ReplaceAllLiteralString(string(existing), embed)
+		if updated == string(existing) {
+			return nil
+		}
+		return os.WriteFile(path, []byte(updated), 0o644)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -94,17 +114,8 @@ func WriteSummary(snap *model.Snapshot, dir string, pngName string) error {
 	if title == "" {
 		title = "Summary"
 	}
-	embed := ""
-	if pngName != "" {
-		// Embedded as a base64 data URI, not a "![[filename]]" wiki-link -
-		// a wiki-link breaks the moment anything (an Obsidian image-renaming
-		// plugin, a manual rename) touches the PNG's filename on disk. A
-		// data URI has no filename to go stale: the bytes are baked directly
-		// into this Markdown file, so the picture stays attached to it no
-		// matter what happens to network-map.png afterwards.
-		if b, err := os.ReadFile(filepath.Join(dir, pngName)); err == nil {
-			embed = fmt.Sprintf("![network map](data:image/png;base64,%s)\n\n", base64.StdEncoding.EncodeToString(b))
-		}
+	if embed != "" {
+		embed += "\n\n"
 	}
 	content := fmt.Sprintf(
 		"# %s\n\n%s*author: z1rov*\n\n## Notes\n\n1. e.g. first compromise [[172-16-8-120]] (Obsidian finds a host by its\n"+

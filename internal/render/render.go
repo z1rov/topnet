@@ -171,13 +171,14 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 		selfSubnet = "LAN"
 	}
 
-	// If the pivot box was matched to a real host (see cmd/topnet's
-	// IP-based auto-match), that host already gets its own prominent node
-	// in the breadcrumb above, drawn as itself - showing it a second time,
-	// small, inside its subnet panel would just be saying the same thing
-	// twice. Remember which panel it would have landed in (so a line can
-	// still be drawn from the breadcrumb down to that panel), then drop the
-	// host itself from the grid.
+	// If the pivot box was matched to a real host (see cmd/topnet's IP-based
+	// auto-match), that host still gets its own prominent node in the
+	// breadcrumb above AND keeps its normal spot in its subnet panel's grid -
+	// it's a real device in that subnet and the panel's own device count
+	// should say so. drawHost tags it with a small "PIVOT" badge (see
+	// drawPivotBadge) so it reads as the same device in both places instead
+	// of looking like an unrelated duplicate. Still remember which panel it
+	// lives in, for the breadcrumb connector line below.
 	var pivotMatchSubnet string
 	pivotMatchFound := false
 	if opt.PivotChain != nil && opt.PivotChain.Intermediate != nil && opt.PivotChain.Intermediate.MatchedHostID != "" {
@@ -185,14 +186,6 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 		if mh, ok := byID[mid]; ok {
 			pivotMatchSubnet = subnetOf(mh, selfSubnet)
 			pivotMatchFound = true
-			newHosts := make([]*model.Host, 0, len(hosts))
-			for _, h := range hosts {
-				if h.ID != mid {
-					newHosts = append(newHosts, h)
-				}
-			}
-			hosts = newHosts
-			delete(byID, mid)
 		}
 	}
 
@@ -496,20 +489,30 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	}
 	// Pivot-host connecting line(s): a plain line (same style as every other
 	// panel's connector, no special color/dashing) from the pivot-chain node
-	// down to every subnet panel it reaches - not to a specific icon inside
-	// (a matched host was removed from the grid above, so there's nothing to
-	// point at there), just to the panel as a whole, the same way the
-	// breadcrumb earlier also just points at "target network" rather than a
-	// specific device. More than one panel here means the same pivot was
-	// reused (via -resume) to reach a second subnet with no extra hop -
-	// pivotChain.Networks already lists every subnet it was ever used for,
-	// so this fans out to all of them instead of only the one last scanned.
+	// to the subnet panel(s) it reaches, same way the breadcrumb earlier also
+	// just points at "target network" rather than a specific device. The
+	// matched host's own subnet (pivotMatchSubnet) always gets this line -
+	// it's the one real hop the breadcrumb represents. A second (or third...)
+	// subnet reached through the same pivot across earlier -resume runs
+	// (pivotChain.Networks) only gets its own line when it has no gateway of
+	// its own in core: with one, the regular backbone bus below already
+	// draws its own line into every panel in a shelf regardless of which one
+	// actually owns that gateway, so a second line here would just retrace
+	// the same path at a different bend height, looking like a stray
+	// duplicate crossing it.
+	coreSubnets := map[string]bool{}
+	for _, h := range core {
+		coreSubnets[subnetOf(h, selfSubnet)] = true
+	}
 	pivotTargets := map[string]bool{}
 	if pivotMatchFound {
 		pivotTargets[pivotMatchSubnet] = true
 	}
 	if opt.PivotChain != nil {
 		for _, n := range opt.PivotChain.Networks {
+			if n != pivotMatchSubnet && coreSubnets[n] {
+				continue
+			}
 			pivotTargets[n] = true
 		}
 	}
@@ -806,6 +809,18 @@ func drawPanel(c *Canvas, f *Fonts, p *panel, opt Options) {
 	}
 }
 
+// drawPivotBadge draws a small elongated "PIVOT" pill above a host icon -
+// the host matched to the breadcrumb's pivot box (see PivotHop.MatchedHostID)
+// keeps its normal spot and icon in its subnet panel (it's a real device,
+// counted like any other), this just marks which one it is so it doesn't
+// look like an unrelated, unlabeled duplicate of the breadcrumb node above.
+func drawPivotBadge(c *Canvas, f *Fonts, cx, cy float64) {
+	w, h := 62.0, 17.0
+	x, y := cx-w/2, cy-iconSz/2-h-6
+	c.RRect(x, y, w, h, h/2, colAccent)
+	c.Text(f.Tiny, cx, y+h-5, "PIVOT", cWhite, 1)
+}
+
 func drawHost(c *Canvas, f *Fonts, h *model.Host, cx, cy float64, opt Options) {
 	old := c.alpha
 	if !h.Confirmed {
@@ -818,6 +833,9 @@ func drawHost(c *Canvas, f *Fonts, h *model.Host, cx, cy float64, opt Options) {
 		// these icons already show the OS (or have none to show)
 	default:
 		DrawOSBadge(c, f, h.OS, cx, cy, iconSz)
+	}
+	if opt.PivotChain != nil && opt.PivotChain.Intermediate != nil && opt.PivotChain.Intermediate.MatchedHostID == h.ID {
+		drawPivotBadge(c, f, cx, cy)
 	}
 	ip := h.PrimaryIP()
 	name := h.DisplayName()
