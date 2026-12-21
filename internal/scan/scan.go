@@ -269,6 +269,26 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 				inv.Load(st.Snapshot)
 				done, marks = st.Done, st.Progress
 				logx.Infof("resuming: %d phases already done, %d hosts known", len(done), len(st.Snapshot.Hosts))
+				newTarget := false
+				for _, n := range netStrs {
+					if !contains(st.Snapshot.Meta.Networks, n) {
+						newTarget = true
+						break
+					}
+				}
+				if newTarget {
+					// "done" only means the LAST -targets was fully scanned;
+					// pointing -resume at a different/additional subnet (the
+					// same pivot reaching a second network, say) means every
+					// per-target phase still has to run against it, even
+					// though it already ran against the old one. The hosts
+					// already known from before stay in inv either way - only
+					// the done/progress bookkeeping resets.
+					logx.Infof("resume: -targets %s wasn't fully covered by the previous scan (%s) - "+
+						"re-running phases for it, already-known hosts are kept",
+						strings.Join(netStrs, ","), strings.Join(st.Snapshot.Meta.Networks, ","))
+					done, marks = nil, nil
+				}
 			}
 		} else {
 			logx.Warnf("no state file at %s, starting fresh", statePath)

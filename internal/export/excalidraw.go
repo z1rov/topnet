@@ -14,7 +14,7 @@
 // carries an Obsidian wikilink (via the element's own "link" field) to its
 // own <subnet-slug>/<slug>.md, and each panel leads with a "Summary" box
 // linking to Summary.md - one plain-text notes/creds page for the whole
-// engagement, sitting at the top level next to network-map.md, created once
+// engagement, sitting at the top level of the output directory, created once
 // and never overwritten by a later scan, so it's safe to fill in by hand as
 // the engagement goes on.
 //
@@ -388,9 +388,9 @@ func (b *exBuilder) addSubnetPanel(x, y float64, label string, hosts []*model.Ho
 
 	hx := x + exGrpPadX
 	// Summary leads the panel, above every host box. There's one Summary.md
-	// for the whole engagement now (at the top level, next to
-	// network-map.md), not one per subnet - "[[Summary]]" resolves to it by
-	// filename regardless of which panel the click came from.
+	// for the whole engagement now (at the top level), not one per subnet -
+	// "[[Summary]]" resolves to it by filename regardless of which panel the
+	// click came from.
 	b.box(hx, y+exGrpTop, exHostW, exHostH, "#0891b2", "#1e1e1e", "Summary", "[[Summary]]", gid)
 
 	for i, host := range hosts {

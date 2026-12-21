@@ -380,24 +380,23 @@ func writeOutputs(snap *model.Snapshot, dir string, png, extra bool, ro render.O
 	if exPivot != nil {
 		pivotHostID = exPivot.MatchedHostID
 	}
-	if err := export.Markdown(snap, dir, excaliName, pivotHostID); err != nil {
+	if err := export.Markdown(snap, dir, pivotHostID); err != nil {
 		return err
 	}
-	// Summary.md: one for the whole engagement, next to network-map.md,
-	// created once and never overwritten, so notes/creds you write by hand
-	// survive every later -resume or re-scan. When the PNG exists, it's
-	// embedded at the top so the overview is visible without leaving
-	// Obsidian.
+	// Summary.md: one for the whole engagement, created once and never
+	// overwritten, so notes/creds you write by hand survive every later
+	// -resume or re-scan. When the PNG exists, it's embedded at the top so
+	// the overview is visible without leaving Obsidian.
 	if err := export.WriteSummary(snap, dir, pngName); err != nil {
 		return err
 	}
-	logx.Infof("report: %s (each host's .md lives under its own subnet folder, e.g. 172-16-8-0/)", filepath.Join(dir, "network-map.md"))
+	logx.Infof("report: each host's .md lives under its own subnet folder, e.g. 172-16-8-0/")
 	logx.Infof("diagram: %s - open with excalidraw.com or Obsidian's Excalidraw plugin", filepath.Join(dir, excaliName))
 	extraNote := ""
 	if extra {
 		extraNote = " hosts.csv flows.csv topology.dot"
 	}
-	logx.Infof("files in %s:%s %s network-map.md Summary.md <subnet-slug>/<host>.md", dir, extraNote, excaliName)
+	logx.Infof("files in %s:%s %s Summary.md <subnet-slug>/<host>.md", dir, extraNote, excaliName)
 	logx.Infof("raw inventory: %s (not in the vault folder - re-scan this same -out, e.g. with -resume and a new -targets, and it keeps building on this same file)", invPath)
 	logx.Infof("tip: point -out straight at your notes vault (e.g. -out ~/Documents/Notes/CAPE-engagement1) to skip copying files over by hand")
 	return nil
