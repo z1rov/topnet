@@ -521,6 +521,15 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 			viaOwnGateway := p.key != pivotMatchSubnet && coreSubnets[p.key]
 			tx, ty := p.x+p.w/2, p.y
 			bend := bbY
+			if viaOwnGateway {
+				// Its own gateway's line already runs the backbone's bbY
+				// row - sharing that same row would draw the dashed line
+				// almost exactly on top of it for most of its horizontal
+				// run, looking like one glitchy doubled line rather than
+				// two distinct paths. A row of its own, well above it,
+				// keeps both legible even where they end up at the same x.
+				bend = pivotAnchor.Y + (bbY-pivotAnchor.Y)*0.45
+			}
 			if bend <= pivotAnchor.Y || bend >= ty {
 				bend = (pivotAnchor.Y + ty) / 2
 			}
