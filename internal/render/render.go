@@ -484,7 +484,7 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 					continue
 				}
 				tx, ty := pnl.x+pnl.w/2, pnl.y
-				c.Line(p[0], p[1]+iconSz/2+2, p[0], bbY, 2.4, colL2)
+				c.Line(p[0], p[1]+iconSz/2+52, p[0], bbY, 2.4, colL2)
 				c.Line(p[0], bbY, tx, bbY, 2.4, colL2)
 				c.Line(tx, bbY, tx, ty, 2.4, colL2)
 			}
