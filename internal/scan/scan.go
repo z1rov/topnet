@@ -458,10 +458,17 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 	out := inv.Snapshot()
 	if cfg.Socks5 != "" {
 		before := len(out.Hosts)
-		out = scopeToTargets(out, netStrs)
+		// Scoped to every network ever recorded for this -out (inv.Meta.
+		// Networks, unioned above across every -resume run), not just this
+		// run's own netStrs - otherwise a second subnet reached through the
+		// same pivot would only ever get its own, separate diagram: each
+		// run's export would drop every other subnet's hosts, so the two
+		// panels and the earlier pivot-host match (painters.htb, say) could
+		// never actually appear together in the same PNG/Excalidraw/.md set.
+		out = scopeToTargets(out, inv.Meta.Networks)
 		logx.Infof("socks5 mode: diagram/export scoped to %s (%d of %d discovered hosts kept - "+
 			"your own LAN/VPN gateways are dropped, they're not part of what you pivoted into)",
-			strings.Join(netStrs, ", "), len(out.Hosts), before)
+			strings.Join(inv.Meta.Networks, ", "), len(out.Hosts), before)
 	}
 	return out, ctx.Err()
 }

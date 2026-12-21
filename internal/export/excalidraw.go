@@ -378,7 +378,7 @@ func subnetGroupHeightEx(n int) float64 {
 // an incoming arrow to.
 func (b *exBuilder) addSubnetPanel(x, y float64, label string, hosts []*model.Host, slugOf map[string]string) (panelID string, centerY float64) {
 	gid := b.nextID("grp")
-	n := len(hosts) + 1 // +1 for the Summary row
+	n := len(hosts)
 	w := exHostW + 2*exGrpPadX
 	h := subnetGroupHeightEx(n)
 	panel := b.rect(x, y, w, h, "#64748b", gid)
@@ -387,14 +387,8 @@ func (b *exBuilder) addSubnetPanel(x, y float64, label string, hosts []*model.Ho
 	b.elements = append(b.elements, labelEl)
 
 	hx := x + exGrpPadX
-	// Summary leads the panel, above every host box. There's one Summary.md
-	// for the whole engagement now (at the top level), not one per subnet -
-	// "[[Summary]]" resolves to it by filename regardless of which panel the
-	// click came from.
-	b.box(hx, y+exGrpTop, exHostW, exHostH, "#0891b2", "#1e1e1e", "Summary", "[[Summary]]", gid)
-
 	for i, host := range hosts {
-		hy := y + exGrpTop + float64(i+1)*exRowH
+		hy := y + exGrpTop + float64(i)*exRowH
 		color := exColorFor(hostIconKind(host))
 		link := "[[" + subnetSlugFor(host) + "/" + slugOf[host.ID] + "]]"
 		b.box(hx, hy, exHostW, exHostH, color, "#1e1e1e", excalidrawHostLabel(host), link, gid)
@@ -415,6 +409,15 @@ func Excalidraw(snap *model.Snapshot, path string, pc *PivotSummary) error {
 
 	var tipCX, tipCY float64
 	haveTip := false
+
+	// Summary.md is one file for the whole engagement, not per subnet - it
+	// used to lead every subnet panel's own host list, which made it look
+	// like a per-subnet page instead of the single shared notes/creds
+	// scratchpad it actually is. Drawn once here, under the leftmost column
+	// (Attacker machine when there's a pivot, otherwise wherever the layout
+	// starts), outside every panel.
+	summaryX := b.x
+	b.box(summaryX, exSingleH+exRowGap, exSingleW, exHostH, "#0891b2", "#1e1e1e", "Summary", "[[Summary]]", "")
 
 	if pc != nil {
 		_, youCX, youCY := b.addSingle("Attacker machine\n"+pc.SelfIP, "#1e1e1e")
@@ -518,7 +521,7 @@ func Excalidraw(snap *model.Snapshot, path string, pc *PivotSummary) error {
 		if haveTip {
 			b.elements = append(b.elements, b.arrow(tipCX, tipCY, subnetX, centerY, "", "")...)
 		}
-		subnetY += subnetGroupHeightEx(len(hosts)+1) + exRowGap
+		subnetY += subnetGroupHeightEx(len(hosts)) + exRowGap
 	}
 
 	scene := exScene{
