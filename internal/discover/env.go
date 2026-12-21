@@ -75,7 +75,14 @@ type Env struct {
 	Self    netip.Addr
 	Nets    []netip.Prefix // prefixes directly attached to Iface
 	Targets []netip.Addr
-	Workers int
+	// TargetSet is Targets as a set, for LiveHosts to filter against. On a
+	// plain scan every host the earlier phases find is already inside
+	// Targets' own CIDR, so this changes nothing there - it only matters on
+	// a -resume run against a new/additional -targets, where the inventory
+	// still carries confirmed hosts from a previous subnet that this run
+	// has no business re-probing with ports/banners/smbname.
+	TargetSet map[netip.Addr]bool
+	Workers   int
 }
 
 // OnLink reports whether ip is on the directly attached network.
@@ -155,9 +162,14 @@ func (e *Env) LiveHosts(includeSelf bool) []netip.Addr {
 		if !h.Confirmed || (h.Self && !includeSelf) {
 			continue
 		}
-		if ip, err := netip.ParseAddr(h.PrimaryIP()); err == nil && ip.Is4() {
-			out = append(out, ip)
+		ip, err := netip.ParseAddr(h.PrimaryIP())
+		if err != nil || !ip.Is4() {
+			continue
 		}
+		if len(e.TargetSet) > 0 && !e.TargetSet[ip] && !(h.Self && includeSelf) {
+			continue
+		}
+		out = append(out, ip)
 	}
 	netutil.Shuffle(out)
 	return out

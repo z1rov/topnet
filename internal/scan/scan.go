@@ -316,8 +316,12 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 		recordPivot(inv, cfg, netStrs)
 	}
 
+	targetSet := make(map[netip.Addr]bool, len(targets))
+	for _, t := range targets {
+		targetSet[t] = true
+	}
 	env := &discover.Env{
-		Ctx: ctx, Inv: inv, Th: th, Prog: prog, Iface: ifi, Self: self, Nets: nets, Targets: targets, Workers: prof.Workers,
+		Ctx: ctx, Inv: inv, Th: th, Prog: prog, Iface: ifi, Self: self, Nets: nets, Targets: targets, TargetSet: targetSet, Workers: prof.Workers,
 		Opt: discover.Options{Ports: cfg.Ports, Communities: cfg.Communities, DNSServer: cfg.DNSServer, DNSSweep: cfg.DNSSweep,
 			Timeout: prof.Timeout, Promisc: true, TraceTargets: cfg.TraceTo},
 	}

@@ -278,6 +278,9 @@ func Banners(e *Env) error {
 		if err != nil || h.Self {
 			continue
 		}
+		if len(e.TargetSet) > 0 && !e.TargetSet[ip] {
+			continue
+		}
 		for _, p := range h.Ports {
 			if k, ok := bannerPorts[p.Port]; ok && p.State == "open" && p.Banner == "" {
 				jobs = append(jobs, job{ip, p.Port, k})

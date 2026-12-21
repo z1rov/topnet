@@ -42,6 +42,9 @@ func SMBName(e *Env) error {
 		if err != nil {
 			continue
 		}
+		if len(e.TargetSet) > 0 && !e.TargetSet[ip] {
+			continue
+		}
 		has445, has5985, has5986 := false, false, false
 		for _, p := range h.Ports {
 			if p.State != "open" {
