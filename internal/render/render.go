@@ -487,19 +487,19 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	for _, p := range panels {
 		drawPanel(c, f, p, opt)
 	}
-	// Pivot-host connecting line(s): a plain line (same style as every other
-	// panel's connector, no special color/dashing) from the pivot-chain node
-	// to the subnet panel(s) it reaches, same way the breadcrumb earlier also
-	// just points at "target network" rather than a specific device. The
-	// matched host's own subnet (pivotMatchSubnet) always gets this line -
-	// it's the one real hop the breadcrumb represents. A second (or third...)
-	// subnet reached through the same pivot across earlier -resume runs
-	// (pivotChain.Networks) only gets its own line when it has no gateway of
-	// its own in core: with one, the regular backbone bus below already
-	// draws its own line into every panel in a shelf regardless of which one
-	// actually owns that gateway, so a second line here would just retrace
-	// the same path at a different bend height, looking like a stray
-	// duplicate crossing it.
+	// Pivot-host connecting line(s): from the pivot-chain node to every
+	// subnet panel it reaches, same way the breadcrumb earlier also just
+	// points at "target network" rather than a specific device. The matched
+	// host's own subnet (pivotMatchSubnet) gets the plain solid line, same
+	// style as every other panel connector - it's the one real hop the
+	// breadcrumb itself represents. A second (or third...) subnet reached
+	// through the same pivot across earlier -resume runs (pivotChain.
+	// Networks) that also has its own gateway in core gets a dashed violet
+	// line instead of a second solid one - the solid backbone bus already
+	// draws its own line into that same panel, so retracing it with an
+	// identical line reads as a stray duplicate; styled differently, both
+	// read as what they are: "the usual gateway path" and "also reachable
+	// through this same pivot, no extra hop needed".
 	coreSubnets := map[string]bool{}
 	for _, h := range core {
 		coreSubnets[subnetOf(h, selfSubnet)] = true
@@ -510,9 +510,6 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 	}
 	if opt.PivotChain != nil {
 		for _, n := range opt.PivotChain.Networks {
-			if n != pivotMatchSubnet && coreSubnets[n] {
-				continue
-			}
 			pivotTargets[n] = true
 		}
 	}
@@ -521,17 +518,25 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 			if !pivotTargets[p.key] {
 				continue
 			}
+			viaOwnGateway := p.key != pivotMatchSubnet && coreSubnets[p.key]
 			tx, ty := p.x+p.w/2, p.y
 			bend := bbY
 			if bend <= pivotAnchor.Y || bend >= ty {
 				bend = (pivotAnchor.Y + ty) / 2
 			}
-			c.Polyline([]pt{
+			path := []pt{
 				{pivotAnchor.X, pivotAnchor.Y},
 				{pivotAnchor.X, bend},
 				{tx, bend},
 				{tx, ty},
-			}, 2.4, colL2)
+			}
+			if viaOwnGateway {
+				for i := 0; i+1 < len(path); i++ {
+					c.Dashed(path[i].X, path[i].Y, path[i+1].X, path[i+1].Y, 2.4, 9, 6, colAccent)
+				}
+				continue
+			}
+			c.Polyline(path, 2.4, colL2)
 		}
 	}
 	// legend
