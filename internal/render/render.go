@@ -366,7 +366,6 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 			break
 		}
 	}
-	usedLinkKind["gwlink"] = perGatewayLinks
 	legendLineItems := make([]legendLineItem, 0, len(allLineStyles))
 	for _, it := range allLineStyles {
 		if usedLinkKind[it.kind] {
@@ -485,9 +484,9 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 					continue
 				}
 				tx, ty := pnl.x+pnl.w/2, pnl.y
-				c.Dashed(p[0], p[1]+iconSz/2+2, p[0], bbY, 2.4, 9, 6, colL2)
-				c.Dashed(p[0], bbY, tx, bbY, 2.4, 9, 6, colL2)
-				c.Dashed(tx, bbY, tx, ty, 2.4, 9, 6, colL2)
+				c.Line(p[0], p[1]+iconSz/2+2, p[0], bbY, 2.4, colL2)
+				c.Line(p[0], bbY, tx, bbY, 2.4, colL2)
+				c.Line(tx, bbY, tx, ty, 2.4, colL2)
 			}
 		}
 	} else {
@@ -577,7 +576,7 @@ func PNG(snap *model.Snapshot, path string, opt Options) error {
 			tx, ty := p.x+p.w/2, p.y
 			if viaOwnGateway {
 				// This subnet already has its own gateway wired in by the
-				// dashed gwlink lines above - a second line sharing the
+				// direct gateway-to-panel lines above - a second line sharing the
 				// breadcrumb's own vertical column (like the primary
 				// connector below) would start right on top of it and read
 				// as one path splitting oddly rather than two separate
@@ -622,7 +621,7 @@ func drawLinkLine(c *Canvas, x1, y1, x2, y2 float64, kind string) {
 	if col == (rgb{}) {
 		col = colL2
 	}
-	if kind == "route" || kind == "gwlink" {
+	if kind == "route" {
 		c.Dashed(x1, y1, x2, y2, 2.4, 9, 6, col)
 	} else {
 		c.Line(x1, y1, x2, y2, 2.4, col)
@@ -1072,7 +1071,6 @@ type legendLineItem struct{ kind, label string }
 var allLineStyles = []legendLineItem{
 	{"l2", "switch port (L2)"}, {"lldp", "LLDP / CDP neighbour"},
 	{"route", "routed hop"}, {"gateway", "internet uplink"},
-	{"gwlink", "gateway's own subnet"},
 }
 
 func drawLegend(c *Canvas, f *Fonts, items []legendItem, lineItems []legendLineItem, x, y, w, h, iconsPerRow int) {
