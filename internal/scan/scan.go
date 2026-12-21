@@ -113,8 +113,14 @@ func PhaseNames() []string {
 type state struct {
 	Snapshot *model.Snapshot `json:"snapshot"`
 	Done     []string        `json:"done"`
-	Progress map[string]int  `json:"progress"`
-	Updated  time.Time       `json:"updated"`
+	// NetsDone is the set of -targets networks the phases in Done actually
+	// ran against - kept separate from Snapshot.Meta.Networks, which also
+	// accumulates networks recorded for other reasons (e.g. a pivot fanning
+	// out to a subnet from an earlier run) and so can't be trusted to mean
+	// "a phase already scanned this".
+	NetsDone []string       `json:"nets_done,omitempty"`
+	Progress map[string]int `json:"progress"`
+	Updated  time.Time      `json:"updated"`
 }
 
 func contains(l []string, s string) bool {
@@ -160,8 +166,8 @@ func recordPivot(inv *model.Inventory, cfg Config, netStrs []string) {
 	})
 }
 
-func saveState(path string, inv *model.Inventory, done []string, prog *discover.Progress) {
-	st := state{Snapshot: inv.Snapshot(), Done: done, Progress: prog.Copy(), Updated: time.Now()}
+func saveState(path string, inv *model.Inventory, done, netsDone []string, prog *discover.Progress) {
+	st := state{Snapshot: inv.Snapshot(), Done: done, NetsDone: netsDone, Progress: prog.Copy(), Updated: time.Now()}
 	b, err := json.Marshal(st)
 	if err != nil {
 		return
@@ -252,7 +258,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 	statePath := filepath.Join(cfg.OutDir, ".state.json")
 
 	inv := model.NewInventory()
-	var done []string
+	var done, netsDone []string
 	var marks map[string]int
 	if cfg.Resume {
 		b, err := os.ReadFile(statePath)
@@ -267,26 +273,26 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 			var st state
 			if json.Unmarshal(b, &st) == nil && st.Snapshot != nil {
 				inv.Load(st.Snapshot)
-				done, marks = st.Done, st.Progress
+				done, netsDone, marks = st.Done, st.NetsDone, st.Progress
 				logx.Infof("resuming: %d phases already done, %d hosts known", len(done), len(st.Snapshot.Hosts))
 				newTarget := false
 				for _, n := range netStrs {
-					if !contains(st.Snapshot.Meta.Networks, n) {
+					if !contains(netsDone, n) {
 						newTarget = true
 						break
 					}
 				}
 				if newTarget {
-					// "done" only means the LAST -targets was fully scanned;
-					// pointing -resume at a different/additional subnet (the
-					// same pivot reaching a second network, say) means every
-					// per-target phase still has to run against it, even
-					// though it already ran against the old one. The hosts
-					// already known from before stay in inv either way - only
-					// the done/progress bookkeeping resets.
+					// Done only means the networks in NetsDone were fully
+					// scanned; pointing -resume at a different/additional
+					// subnet (the same pivot reaching a second network, say)
+					// means every per-target phase still has to run against
+					// it, even though it already ran against the old one.
+					// The hosts already known from before stay in inv either
+					// way - only the done/progress bookkeeping resets.
 					logx.Infof("resume: -targets %s wasn't fully covered by the previous scan (%s) - "+
 						"re-running phases for it, already-known hosts are kept",
-						strings.Join(netStrs, ","), strings.Join(st.Snapshot.Meta.Networks, ","))
+						strings.Join(netStrs, ","), strings.Join(netsDone, ","))
 					done, marks = nil, nil
 				}
 			}
@@ -294,6 +300,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 			logx.Warnf("no state file at %s, starting fresh", statePath)
 		}
 	}
+	netsDone = unionStrs(netsDone, netStrs)
 	prog := discover.NewProgress(marks)
 	th := ratelimit.New(prof)
 	priorNetworks := inv.Meta.Networks
@@ -384,7 +391,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 		for {
 			select {
 			case <-t.C:
-				saveState(statePath, inv, done, prog)
+				saveState(statePath, inv, done, netsDone, prog)
 			case <-cpStop:
 				return
 			}
@@ -421,7 +428,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 		}
 		all, conf := inv.Counts()
 		logx.Okf("phase %s finished in %s - %d hosts known, %d confirmed", p.name, time.Since(t0).Round(time.Second), all, conf)
-		saveState(statePath, inv, done, prog)
+		saveState(statePath, inv, done, netsDone, prog)
 	}
 
 	// keep listening until the minimum passive time has elapsed
@@ -439,7 +446,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 	Finalize(inv, netStrs)
 	inv.Meta.Finished = time.Now()
 	inv.Meta.Phases = names
-	saveState(statePath, inv, done, prog) // state.json keeps everything, unfiltered, for -resume
+	saveState(statePath, inv, done, netsDone, prog) // state.json keeps everything, unfiltered, for -resume
 	if th.Slowdowns() > 0 {
 		logx.Warnf("rate was automatically reduced %d time(s) because of local socket errors", th.Slowdowns())
 	}
