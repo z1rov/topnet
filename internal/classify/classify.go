@@ -63,6 +63,19 @@ func Apply(h *model.Host) {
 			os = "linux"
 		case has(blob, "routeros", "cisco ios", "junos", "fortios", "pfsense", "opnsense", "vyos", "edgeos"):
 			os = "network"
+		case h.Domain != "" && !open(22):
+			// An AD/Windows domain name came back over SMB or WinRM's NTLM
+			// handshake (smbname.go) and nothing stronger above said
+			// otherwise - with -ports quick (no 135, so the open(445) &&
+			// open(135) case above never fires) this is often the only
+			// signal a plain Windows member server gives at all, especially
+			// through -socks5 where there's no ICMP TTL either. A Samba
+			// Linux box answering for the same domain is the risk this
+			// guards against, but one almost always also has SSH open,
+			// which the "linux" banner case above needs anyway to name it -
+			// bare domain presence with SSH closed is the common case for
+			// an actual Windows box, not a Samba share server.
+			os = "windows"
 		case h.TTL > 128:
 			os = "network"
 		case h.TTL > 64:
