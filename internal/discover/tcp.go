@@ -34,7 +34,7 @@ var CommonPorts = []int{
 	8000, 8006, 8008, 8080, 8081, 8443, 8888, 9000, 9100, 9200, 10000, 27017, 62078,
 }
 
-var pingPorts = []int{22, 80, 443, 445, 3389, 139, 135, 8080, 53}
+var pingPorts = []int{22, 80, 443, 445, 3389, 139, 135, 8080, 53, 3000}
 
 // QuickPorts is a small, high-signal port set for "-ports quick": enough to
 // call Windows-vs-Linux/network-gear and spot the most common services
@@ -145,8 +145,31 @@ func TCPPing(e *Env) error {
 
 // PortScan does TCP connect() scans (no half-open tricks, no raw packets) of
 // confirmed hosts. Order is port-major so consecutive probes hit different hosts.
+//
+// In -socks5 mode it scans every -targets host directly instead, the same
+// way nmap's own "-Pn" handles a SOCKS pivot: ICMP/ARP can't cross a SOCKS5
+// stream proxy at all, and TCPPing's own small ping-port list can still miss
+// a host that's firewalled down to a single, uncommon service port (seen in
+// practice: a host with only :3000 open and everything else silently
+// dropped never got a response on any of TCPPing's probes, so it was never
+// confirmed alive and PortScan - gated on that confirmation - never even
+// tried :3000 against it, despite :3000 being right there in the port
+// list). Rather than growing that ping-port list port by port, this phase
+// stops gating on a separate liveness check in -socks5 mode: every target
+// gets scanned with the real port list, and any response at all (open or a
+// TCP RST) is what proves it alive - exactly the list this phase was
+// already going to use anyway, so nothing extra is probed to get there.
 func PortScan(e *Env) error {
-	hosts := e.LiveHosts(false)
+	var hosts []netip.Addr
+	if e.Opt.Socks5 != "" {
+		for _, t := range e.Targets {
+			if t != e.Self {
+				hosts = append(hosts, t)
+			}
+		}
+	} else {
+		hosts = e.LiveHosts(false)
+	}
 	ports := e.Opt.Ports
 	if len(hosts) == 0 || len(ports) == 0 {
 		return nil
