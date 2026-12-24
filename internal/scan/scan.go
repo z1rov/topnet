@@ -492,7 +492,7 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 	discover.BuildTopology(inv)
 	Finalize(inv, netStrs)
 	if cfg.AskUnknownOS {
-		resolveUnknownOS(inv)
+		resolveUnknownOS(inv, targetSet)
 	}
 	inv.Meta.Finished = time.Now()
 	inv.Meta.Phases = names
@@ -596,20 +596,31 @@ func Finalize(inv *model.Inventory, networks []string) {
 	})
 }
 
-// resolveUnknownOS asks on the terminal for any confirmed, non-self host
-// classify still couldn't call Windows or Linux - see cmd/topnet's -ask-os
-// flag. Only a plain number (1/2/3) is accepted; anything else re-prompts
-// instead of silently falling through, so a stray keystroke can't end up
+// resolveUnknownOS asks on the terminal for any confirmed host classify
+// still couldn't call Windows or Linux - see cmd/topnet's -ask-os flag.
+// Only a plain number (1/2/3) is accepted; anything else re-prompts instead
+// of silently falling through, so a stray keystroke can't end up
 // mislabeling a host. Run after Finalize, so h.OS is already whatever the
 // heuristics could manage; re-running classify.Apply on the answer lets it
 // also redo h.Type (server vs pc, etc.) off the now-known OS, without this
 // function needing to duplicate that logic.
-func resolveUnknownOS(inv *model.Inventory) {
+//
+// Filtered to targetSet (this run's own -targets), not every confirmed host
+// in inv: "local" picks up your own LAN gateway/ARP-cache neighbours along
+// the way (confirmed, but never asked for and dropped from the export's
+// scoping anyway), and asking about those is just noise about a host that
+// was never going to show up in the diagram.
+func resolveUnknownOS(inv *model.Inventory, targetSet map[netip.Addr]bool) {
 	var pending []*model.Host
 	inv.Each(func(h *model.Host) {
-		if h.Confirmed && !h.Self && h.OS == "unknown" {
-			pending = append(pending, h)
+		if !h.Confirmed || h.Self || h.OS != "unknown" {
+			return
 		}
+		ip, err := netip.ParseAddr(h.PrimaryIP())
+		if err != nil || !targetSet[ip] {
+			return
+		}
+		pending = append(pending, h)
 	})
 	if len(pending) == 0 {
 		return
