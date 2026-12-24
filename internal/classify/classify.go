@@ -148,11 +148,18 @@ func Apply(h *model.Host) {
 	case h.OS == "macos":
 		t = "pc"
 	case h.OS == "linux" || h.OS == "unix" || h.OS == "embedded":
+		// Same shape as the windows case above: a known OS with no stronger
+		// role signal is a plain "pc" (which draws as the unix icon), never
+		// "unknown" - "unknown" is for when the OS itself is unknown too,
+		// not for "linux, but doing what exactly". A linux host answered by
+		// hand via -ask-os falls right here when it has no web/ssh port
+		// open, and IconKind("unknown", "linux") draws a bare "?" with no
+		// OS shown at all - the answer looked like it did nothing.
 		switch {
 		case open(80) || open(443) || open(22):
 			t = "server"
 		default:
-			t = "unknown"
+			t = "pc"
 		}
 	case h.OS == "network":
 		t = "network"
