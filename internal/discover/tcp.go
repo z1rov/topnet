@@ -101,17 +101,24 @@ func (e *Env) dialSocks5(addr string) (net.Conn, string) {
 }
 
 // TCPPing checks off-link targets with a handful of TCP connects. A SYN/ACK
-// or a RST both prove the host exists even when ICMP is filtered. On-link
-// hosts are normally skipped (ARP already found everything that exists
-// there) - except in -socks5 mode, where ARP never ran at all (it can't be
-// tunnelled), so every target still needs to go through here.
+// or a RST both prove the host exists even when ICMP is filtered.
+//
+// Skipped entirely in -socks5 mode: PortScan there already scans every
+// target directly and confirms liveness itself off the very same connects
+// (see its own doc comment), so running this first would just repeat that
+// same work against a smaller, narrower port list before the real scan even
+// starts - pure added time (this phase alone was ~6 minutes against a /24
+// in practice) for zero extra coverage.
 func TCPPing(e *Env) error {
+	if e.Opt.Socks5 != "" {
+		return nil
+	}
 	var tg []netip.Addr
 	for _, t := range e.Targets {
 		if t == e.Self {
 			continue
 		}
-		if e.Opt.Socks5 != "" || !e.OnLink(t) {
+		if !e.OnLink(t) {
 			tg = append(tg, t)
 		}
 	}

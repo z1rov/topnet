@@ -72,19 +72,41 @@ func main() {
 	}
 }
 
+// parsePorts accepts the named profiles ("common"/"quick"/"none") on their
+// own, but also lets one ride alongside explicit ports/ranges in the same
+// comma list (e.g. "quick,3000,8443") - the special "add this one weird
+// port too" case this was built for doesn't need its own separate flag,
+// just a profile name treated as one more list entry instead of the
+// only thing the whole string is allowed to be.
 func parsePorts(s string) ([]int, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "common", "top":
+	case "":
 		return discover.CommonPorts, nil
-	case "quick":
-		return discover.QuickPorts, nil
 	case "none", "0":
 		return nil, nil
 	}
 	seen := map[int]bool{}
 	var out []int
+	add := func(ports []int) {
+		for _, x := range ports {
+			if !seen[x] {
+				seen[x] = true
+				out = append(out, x)
+			}
+		}
+	}
 	for _, p := range strings.Split(s, ",") {
 		p = strings.TrimSpace(p)
+		switch strings.ToLower(p) {
+		case "common", "top":
+			add(discover.CommonPorts)
+			continue
+		case "quick":
+			add(discover.QuickPorts)
+			continue
+		case "":
+			continue
+		}
 		lo, hi := 0, 0
 		if i := strings.IndexByte(p, '-'); i > 0 {
 			lo, _ = strconv.Atoi(p[:i])
@@ -97,10 +119,7 @@ func parsePorts(s string) ([]int, error) {
 			return nil, fmt.Errorf("bad port spec %q", p)
 		}
 		for x := lo; x <= hi; x++ {
-			if !seen[x] {
-				seen[x] = true
-				out = append(out, x)
-			}
+			add([]int{x})
 		}
 	}
 	return out, nil
@@ -132,7 +151,8 @@ func cmdScan(args []string) int {
 	fs.StringVar(&only, "only", "", "run only these phases (comma list; 'local' always runs)")
 	fs.StringVar(&skip, "skip", "", "skip these phases (comma list)")
 	fs.DurationVar(&passive, "passive-time", 0, "minimum passive listening time (default 45s, 3m at level 1)")
-	fs.StringVar(&ports, "ports", "common", "ports for the TCP scan: common (~49) | quick (10, OS/hostname/DC) | none | 22,80,8000-8100")
+	fs.StringVar(&ports, "ports", "common", "ports for the TCP scan: common (~49) | quick (10, OS/hostname/DC) | none | 22,80,8000-8100 "+
+		"(a profile name and explicit ports can be mixed, e.g. quick,3000,8443, to add one odd port without losing the rest of the profile)")
 	fs.StringVar(&comm, "snmp", "public", "SNMP v2c community strings to try, comma list ('none' disables)")
 	fs.StringVar(&cfg.DNSServer, "dns", "", "DNS server for reverse lookups (default: system resolver)")
 	fs.BoolVar(&cfg.DNSSweep, "dns-sweep", false, "PTR-query every target, keeping names of hosts never seen alive")
@@ -161,6 +181,12 @@ func cmdScan(args []string) int {
 	fs.StringVar(&pivotIPs, "pivot-ips", "", "that box's two addresses, \"near,far\" - near = reachable from your "+
 		"side (VPN/attacker network), far = its address on the target's internal network. If far matches a host "+
 		"this scan actually found, its name is filled in automatically - no separate label flag needed")
+	fs.BoolVar(&cfg.AssumeAlive, "assume-alive", false, "skip every liveness/discovery phase (arp, icmp, mdns, ssdp, "+
+		"tcpping, dnsptr, nbns, snmp, trace) and treat every -targets host as already confirmed - for when you already "+
+		"know exactly which IPs are up (e.g. from nxc/another tool) and just want OS/service fingerprinting, as fast "+
+		"and quiet as possible; -targets already accepts a comma list or @file")
+	fs.BoolVar(&cfg.AskUnknownOS, "ask-os", false, "when a confirmed host can't be classified Windows/Linux from its "+
+		"banners/ports alone, ask on the terminal instead of leaving it as unknown in the diagram")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: topnet scan [flags]\n\nPhases:\n")
 		for _, l := range scan.PhaseNames() {

@@ -3,6 +3,7 @@
 package scan
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -68,7 +69,33 @@ type Config struct {
 	PivotHostNearIP string // its address reachable from your side (VPN/attacker network)
 	PivotHostFarIP  string // its address on the target's internal network
 
+	// AssumeAlive skips every liveness/discovery phase and treats every
+	// -targets host as already confirmed, for when that's already known
+	// from elsewhere (another scanner, a previous engagement) and the only
+	// thing left to do is find out what each one actually is.
+	AssumeAlive bool
+	// AskUnknownOS prompts on the terminal for any confirmed host classify
+	// still can't call Windows or Linux, instead of leaving it unknown.
+	AskUnknownOS bool
+
 	ProfileExplicit bool
+}
+
+// discoveryPhases are every phase whose only job is "does this host exist
+// at all" - the ones -assume-alive has no use for, since it already knows
+// the answer for every -targets host. Built from the phases this binary
+// actually has (not a separate hardcoded list) so a future phase isn't
+// silently left out of -assume-alive's skip list just because this slice
+// wasn't updated alongside it.
+func discoveryPhases() []string {
+	keep := map[string]bool{"local": true, "ports": true, "smbname": true, "banners": true}
+	var out []string
+	for _, p := range phases() {
+		if !keep[p.name] {
+			out = append(out, p.name)
+		}
+	}
+	return out
 }
 
 // socksIncompatible are phases that need raw L2/L3 sockets or UDP and simply
@@ -341,8 +368,11 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 			env.Workers = 20
 		}
 		cfg.Skip = append(append([]string{}, cfg.Skip...), socksIncompatible...)
+		cfg.Skip = append(cfg.Skip, "tcpping")
 		logx.Warnf("socks5 mode (%s): forcing skip of %s - these need raw L2/L3 sockets or UDP broadcast/multicast, "+
-			"which a SOCKS5 proxy cannot carry; only local, tcpping, ports and banners can run through a pivot",
+			"which a SOCKS5 proxy cannot carry; only local, ports and banners can run through a pivot "+
+			"(tcpping is also skipped here: ports already confirms liveness itself off the same connects, "+
+			"so running tcpping first would just repeat that work against a narrower port list)",
 			cfg.Socks5, strings.Join(socksIncompatible, ", "))
 		logx.Infof("socks5 mode: timeout %s per probe, %d workers (override with -socks5-timeout / -socks5-workers)",
 			env.Opt.Timeout, env.Workers)
@@ -359,6 +389,19 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 				"-profile normal or -profile fast (or -rate <n>) is usually what actually speeds up a pivoted scan, "+
 				"more than -socks5-timeout/-socks5-workers alone", prof.Name, prof.PPS)
 		}
+	}
+
+	if cfg.AssumeAlive {
+		skip := discoveryPhases()
+		cfg.Skip = append(append([]string{}, cfg.Skip...), skip...)
+		for _, t := range targets {
+			if t != self {
+				inv.UpdateIP(t.String(), "", "manual", nil)
+			}
+		}
+		cfg.PassiveTime = 0
+		logx.Warnf("assume-alive mode: every -targets host is treated as already confirmed - skipping %s entirely; "+
+			"only ports, smbname and banners run, straight to OS/service fingerprinting", strings.Join(skip, ", "))
 	}
 
 	logx.Infof("interface %s  self %s  networks %s", ifi.Name, self, strings.Join(netStrs, ","))
@@ -448,6 +491,9 @@ func Run(ctx context.Context, cfg Config) (*model.Snapshot, error) {
 
 	discover.BuildTopology(inv)
 	Finalize(inv, netStrs)
+	if cfg.AskUnknownOS {
+		resolveUnknownOS(inv)
+	}
 	inv.Meta.Finished = time.Now()
 	inv.Meta.Phases = names
 	saveState(statePath, inv, done, netsDone, prog) // state.json keeps everything, unfiltered, for -resume
@@ -548,4 +594,52 @@ func Finalize(inv *model.Inventory, networks []string) {
 		}
 		classify.Apply(h)
 	})
+}
+
+// resolveUnknownOS asks on the terminal for any confirmed, non-self host
+// classify still couldn't call Windows or Linux - see cmd/topnet's -ask-os
+// flag. Only a plain number (1/2/3) is accepted; anything else re-prompts
+// instead of silently falling through, so a stray keystroke can't end up
+// mislabeling a host. Run after Finalize, so h.OS is already whatever the
+// heuristics could manage; re-running classify.Apply on the answer lets it
+// also redo h.Type (server vs pc, etc.) off the now-known OS, without this
+// function needing to duplicate that logic.
+func resolveUnknownOS(inv *model.Inventory) {
+	var pending []*model.Host
+	inv.Each(func(h *model.Host) {
+		if h.Confirmed && !h.Self && h.OS == "unknown" {
+			pending = append(pending, h)
+		}
+	})
+	if len(pending) == 0 {
+		return
+	}
+	reader := bufio.NewReader(os.Stdin)
+	for _, h := range pending {
+		label := h.PrimaryIP()
+		if len(h.Names) > 0 {
+			label += " (" + strings.Join(h.Names, ", ") + ")"
+		}
+		fmt.Printf("\n%s - couldn't tell the OS from what was found.\n  1) Windows\n  2) Linux\n  3) neither / leave unknown\n", label)
+		for {
+			fmt.Print("> ")
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return // stdin closed (non-interactive run) - stop asking, leave the rest unknown
+			}
+			switch strings.TrimSpace(line) {
+			case "1":
+				h.OS = "windows"
+			case "2":
+				h.OS = "linux"
+			case "3":
+				// leave as unknown
+			default:
+				fmt.Println("just the number: 1, 2 or 3")
+				continue
+			}
+			break
+		}
+		classify.Apply(h)
+	}
 }
